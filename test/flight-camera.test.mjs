@@ -1,7 +1,10 @@
 // Shot-replay follow camera framing (public/render/flight-camera.js).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { flightCameraPlan, flightCameraAt, CAM_CLEARANCE_M, DROP_ZOOM, MAX_CLIMB_ZOOM } from '../public/render/flight-camera.js';
+import {
+  flightCameraPlan, flightCameraAt, CAM_CLEARANCE_M, DROP_ZOOM, MAX_CLIMB_ZOOM, FOLLOW_BACK_M, SETTLE_BACK_M,
+} from '../public/render/flight-camera.js';
+import { pointAt } from '../public/render/flight-profile.js';
 
 // 200 m drive due north, 30 m apex, lands at t = 4 s, rolls to t = 5 s, drifting right.
 function drive() {
@@ -209,4 +212,106 @@ test('putts keep the base lens', () => {
   const pts = drive();
   const putt = flightCameraPlan(pts, { startCam, groundAt: flat, flightTime: 4, isPutt: true });
   for (const t of [0, 2, 4, 5]) assert.equal(flightCameraAt(putt, t, pts).zoom, 1);
+});
+
+// ---- the follow camera: it flies with the ball ----
+const follow = (pts, extra = {}) => flightCameraPlan(pts, {
+  startCam, startLook: { x: 0, y: 58, z: 2 }, groundAt: flat, flightTime: 4, mode: 'follow', ...extra,
+});
+
+test('follow: leaves exactly from the address camera, looking where it looked', () => {
+  const pts = drive();
+  const c = flightCameraAt(follow(pts), 0, pts);
+  assert.ok(Math.hypot(c.pos.x - startCam.x, c.pos.y - startCam.y, c.pos.z - startCam.z) < 1e-9);
+  assert.ok(Math.hypot(c.look.x - 0, c.look.y - 58, c.look.z - 2) < 1e-9);
+  assert.equal(c.zoom, 1);
+});
+
+test('follow: rides a few metres behind and above the ball all the way through the air', () => {
+  const pts = drive();
+  const plan = follow(pts);
+  for (const t of [0.8, 1.5, 2, 3, 3.9]) {
+    const c = flightCameraAt(plan, t, pts), b = pointAt(pts, t);
+    const d = Math.hypot(b.x - c.pos.x, b.y - c.pos.y, b.z - c.pos.z);
+    assert.ok(d > FOLLOW_BACK_M * 0.85 && d < FOLLOW_BACK_M * 1.35, `t=${t}: ${d.toFixed(1)} m from the ball`);
+    assert.ok(b.y - c.pos.y > 3, `t=${t}: behind the ball`);           // the drive goes north
+    assert.ok(c.pos.z > b.z - 4, `t=${t}: not below the flight`);
+  }
+});
+
+test('follow: the camera glides (no jumps, no jolts) and turns smoothly', () => {
+  const pts = drive();
+  const plan = follow(pts);
+  const h = 1 / 60;
+  const at = (t) => flightCameraAt(plan, t, pts);
+  const dir = (c) => { const v = [c.look.x - c.pos.x, c.look.y - c.pos.y, c.look.z - c.pos.z]; const l = Math.hypot(...v); return v.map((x) => x / l); };
+  for (let t = h; t <= 5 - h; t += h) {
+    const a = at(t - h).pos, b = at(t).pos, c = at(t + h).pos;
+    assert.ok(Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z) < 1.6, `jump at t=${t.toFixed(2)}`);
+    // a change of speed (m/s) between frames: the follow never lurches
+    const jerk = Math.hypot(c.x - 2 * b.x + a.x, c.y - 2 * b.y + a.y, c.z - 2 * b.z + a.z) / h;
+    assert.ok(jerk < 1.5, `lurch of ${jerk.toFixed(2)} m/s at t=${t.toFixed(2)}`);
+    const d0 = dir(at(t - h)), d1 = dir(at(t));
+    const turn = Math.acos(Math.min(1, d0[0] * d1[0] + d0[1] * d1[1] + d0[2] * d1[2])) * 180 / Math.PI;
+    assert.ok(turn < 2.5, `the view swung ${turn.toFixed(2)} deg at t=${t.toFixed(2)}`);
+  }
+});
+
+test('follow: the ball stays near the middle of the frame through the replay', () => {
+  const pts = drive();
+  const plan = follow(pts);
+  for (let t = 0.5; t <= 5; t += 1 / 30) {
+    const p = ndc(flightCameraAt(plan, t, pts), pointAt(pts, t));
+    assert.ok(p.depth > 0 && Math.abs(p.x) < 0.5 && Math.abs(p.y) < 0.6, `t=${t.toFixed(2)} ndc (${p.x.toFixed(2)}, ${p.y.toFixed(2)})`);
+  }
+});
+
+// the drive again, but the roll slows to a stop (18 m/s to rest over 2 s), then a second at rest
+function driveStops() {
+  const pts = [];
+  for (let i = 0; i <= 350; i++) {
+    const t = i * 0.02, air = Math.min(t, 4) / 4, r = Math.min(Math.max(0, t - 4), 2);
+    pts.push({ t, x: 12 * air * air + 2 * r - 0.5 * r * r, y: 200 * air + 18 * r - 4.5 * r * r, z: t < 4 ? 120 * air * (1 - air) : 0 });
+  }
+  return pts;
+}
+
+test('follow: once the ball is down it eases to a stop behind it, over the roll', () => {
+  const pts = driveStops();
+  const plan = follow(pts);
+  const last = pts[pts.length - 1];
+  const end = flightCameraAt(plan, last.t, pts).pos, before = flightCameraAt(plan, last.t - 0.2, pts).pos;
+  const back = Math.hypot(last.x - end.x, last.y - end.y);
+  assert.ok(back > SETTLE_BACK_M * 0.6 && back < SETTLE_BACK_M * 1.4, `${back.toFixed(1)} m back`);
+  assert.ok(last.y - end.y > 0, 'behind the ball');
+  assert.ok(Math.hypot(end.x - before.x, end.y - before.y, end.z - before.z) < 2, 'all but stopped');
+});
+
+test('follow: over rising ground and through trees the camera keeps its clearance', () => {
+  const pts = drive();
+  const hill = (x, y) => (y > 100 ? 40 : 0);
+  const plan = follow(pts, { groundAt: hill });
+  for (let t = 0.6; t <= 5; t += 0.05) {
+    const p = flightCameraAt(plan, t, pts).pos;
+    assert.ok(p.z >= hill(p.x, p.y) + CAM_CLEARANCE_M - 1e-6, `t=${t.toFixed(2)} z ${p.z.toFixed(2)}`);
+  }
+  // a wood just behind the landing: the camera lifts over its crowns, smoothly
+  const crowns = (x, y) => (y > 150 && y < 200 ? 18 : -Infinity);
+  const wood = follow(pts, { treeTopAt: crowns });
+  let prev = null;
+  for (let t = 0.6; t <= 5; t += 1 / 60) {
+    const p = flightCameraAt(wood, t, pts).pos;
+    assert.ok(p.z >= Math.max(crowns(p.x, p.y), CAM_CLEARANCE_M) - 1e-6, `t=${t.toFixed(2)} in the trees`);
+    if (prev) assert.ok(Math.abs(p.z - prev) < 1.2, `t=${t.toFixed(2)} jumped up`);
+    prev = p.z;
+  }
+});
+
+test('follow: putts and short chips keep the address camera', () => {
+  const pts = drive();
+  const putt = follow(pts, { isPutt: true });
+  assert.notEqual(putt.mode, 'follow');
+  assert.deepEqual(flightCameraAt(putt, 4.5, pts).pos, startCam);
+  const chip = [{ t: 0, x: 0, y: 0, z: 0 }, { t: 1, x: 0, y: 15, z: 5 }, { t: 2, x: 0, y: 30, z: 0 }];
+  assert.equal(follow(chip, { flightTime: 2 }).moves, false);
 });

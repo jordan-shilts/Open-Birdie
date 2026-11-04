@@ -1,6 +1,12 @@
-// Shot-replay camera: broadcast-style coverage of the flight in one continuous move (no
-// cuts), framed so the ball's height reads. Pure (sim coordinates, no three) so the
-// framing is unit-tested (test/flight-camera.test.mjs).
+// Shot-replay camera, two ways, both one continuous move from the address camera (no
+// cuts). Pure (sim coordinates, no three) so the framing is unit-tested
+// (test/flight-camera.test.mjs).
+//
+// 'follow' (the default in the game): the camera flies with the ball, a few metres behind
+// and above it along its own flight, looking where it is going, then eases off behind
+// it for the bounce and the roll (followCamera below).
+//
+// 'tv': broadcast-style coverage, framed so the ball's height reads.
 //
 // Off the wide address lens a 20 m apex 120 m out is ~6° of a 58° frame, and a camera
 // that pitches to keep the ball centred hides even that: the flight reads flat. So:
@@ -12,10 +18,12 @@
 //    little short of the landing area, so the ball drops out of the sky across the frame
 //    and the bounce and roll-out happen in view; the lens closes in on the drop.
 // Short shots (chips, putts) never move the camera or the lens.
-import { flightMarkers, pointAt } from './flight-profile.js';
+import { flightMarkers, pointAt, smoothPointAt } from './flight-profile.js';
 
 const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
 const smooth = (e0, e1, x) => { const t = clamp((x - e0) / (e1 - e0), 0, 1); return t * t * (3 - 2 * t); };
+// the same with no kick in its acceleration at either end (for a camera that sets off)
+const smoother = (e0, e1, x) => { const t = clamp((x - e0) / (e1 - e0), 0, 1); return t * t * t * (t * (6 * t - 15) + 10); };
 const lerp = (a, b, f) => a + (b - a) * f;
 const D2R = Math.PI / 180;
 
@@ -27,6 +35,17 @@ const CLIMB_FRAME = 0.32;             // through the climb the ball rides this f
 const LEASH = 0.62;                   // ...and never strays further than this from the middle, whatever the framing
 const GLIDE_SAMPLES = 64;             // the glide's tree-clearance profile
 const TREE_CLIMB_DEG = 25;            // the steepest the glide climbs to clear a tree line
+// the follow camera
+export const FOLLOW_BACK_M = 9;       // behind the ball, along its flight
+export const FOLLOW_UP_M = 2.4;       // above its flight
+const FOLLOW_LOOK_AHEAD_M = 6;        // looks this far ahead of the ball, along its flight
+const FOLLOW_DT = 1 / 120;            // the camera path is worked out at this step (s)
+const FOLLOW_EASE_IN_S = 0.8;         // address vantage -> riding with the ball
+const FOLLOW_ARRIVE_S = 0.6;          // the last stretch: it comes to rest as the ball does
+export const SETTLE_BACK_M = 11;      // once the ball is down: behind it...
+const SETTLE_UP_M = 3.2;              // ...and above the ground under it
+const SETTLE_OMEGA = 4.2;             // rad/s: the critically damped ease-off once it lands
+const LOOK_OMEGA = 7;                 // rad/s: the look's, over the bounces
 
 // points: sim trajectory; startCam / startLook: the address camera and its look target
 // now (sim frame); groundAt(x,y) -> terrain height; treeTopAt(x,y) -> the height the
@@ -35,7 +54,7 @@ const TREE_CLIMB_DEG = 25;            // the steepest the glide climbs to clear 
 // would sit in a tree or look through one; fovDeg: the base (unzoomed) vertical lens.
 export function flightCameraPlan(points, {
   startCam, startLook = null, groundAt = () => 0, treeTopAt = null, flightTime = null,
-  isPutt = false, isClear = () => true, fovDeg = 58,
+  isPutt = false, isClear = () => true, fovDeg = 58, mode = 'tv',
 } = {}) {
   const p0 = points[0];
   const last = points[points.length - 1];
@@ -46,6 +65,12 @@ export function flightCameraPlan(points, {
   const start = startCam ? { ...startCam } : { x: p0.x, y: p0.y - 12, z: p0.z + 5 };
   const moves = !isPutt && carry >= 45;
   const apexH = apex ? Math.max(0, apex.z - Math.max(p0.z, land.z)) : 0;
+  if (moves && mode === 'follow') {
+    return followCamera(points, {
+      p0, apex, land, last, carry, flightTime: ft, start, moves, apexH, mode,
+      startLook: startLook ? { ...startLook } : null, groundAt, treeTopAt,
+    });
+  }
   const arc = moves ? clamp(apexH * 0.2, 1, 5) : 0;
   let end = { ...start };
   if (moves) {
@@ -151,8 +176,128 @@ function liftAt(plan, u) {
   return lerp(plan.lift[i], plan.lift[i + 1], f - i);
 }
 
+// The follow camera's path, worked out once per shot at FOLLOW_DT: in the air, riding
+// FOLLOW_BACK_M behind the ball along its own flight (arc length, so the gap holds as the
+// ball slows; before the ball has gone that far, along the launch line carried back past
+// the ball's start) and FOLLOW_UP_M above it, looking FOLLOW_LOOK_AHEAD_M ahead of it along
+// its flight; from first contact, a critically damped follow (picking up the camera's
+// speed at touchdown, so no jolt) of a spot SETTLE_BACK_M behind the ball and SETTLE_UP_M
+// up, which rides over the bounces, and over the last FOLLOW_ARRIVE_S comes to rest there
+// as the ball stops. It eases out of the address vantage over the first FOLLOW_EASE_IN_S,
+// and stays above the ground and the tree crowns, lifted smoothly where it has to.
+function followCamera(points, plan) {
+  const { flightTime: ft, start, groundAt, treeTopAt } = plan;
+  const end = points[points.length - 1].t;
+  const B = (t) => smoothPointAt(points, t, ft);
+  const n = Math.max(1, Math.ceil(end / FOLLOW_DT));
+  const T = [], S = [], P = [];
+  let s = 0, prev = B(0);
+  for (let i = 0; i <= n; i++) {
+    const t = Math.min(end, i * FOLLOW_DT), p = B(t);
+    s += Math.hypot(p.x - prev.x, p.y - prev.y, p.z - prev.z);
+    T.push(t); S.push(s); P.push(p); prev = p;
+  }
+  // the way the ball goes: launch-to-landing on the ground (where it settles from), and the
+  // launch line in 3D (carried back past the start, so the ride has no kink as it joins
+  // the flight)
+  const dx0 = plan.land.x - plan.p0.x, dy0 = plan.land.y - plan.p0.y, d0 = Math.hypot(dx0, dy0) || 1;
+  const hx0 = dx0 / d0, hy0 = dy0 / d0;
+  const k0 = Math.max(1, S.findIndex((v) => v > 2));
+  const L0 = S[k0] || 1;
+  const l0 = [(P[k0].x - P[0].x) / L0, (P[k0].y - P[0].y) / L0, (P[k0].z - P[0].z) / L0];
+  const anchorAt = (sBack) => {
+    if (sBack <= 0) return { x: P[0].x + l0[0] * sBack, y: P[0].y + l0[1] * sBack, z: P[0].z + l0[2] * sBack };
+    let lo = 0, hi = S.length - 1;
+    while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (S[mid] <= sBack) lo = mid; else hi = mid; }
+    const f = (sBack - S[lo]) / Math.max(1e-9, S[hi] - S[lo]);
+    return { x: lerp(P[lo].x, P[hi].x, f), y: lerp(P[lo].y, P[hi].y, f), z: lerp(P[lo].z, P[hi].z, f) };
+  };
+  const dirAt = (i) => {
+    const a = P[Math.max(0, i - 5)], b = P[Math.min(P.length - 1, i + 5)];
+    const v = [b.x - a.x, b.y - a.y, b.z - a.z], L = Math.hypot(...v);
+    return L > 1e-6 ? v.map((c) => c / L) : null;
+  };
+  // the ball's speed across the ground, smoothed (the bounces' up-and-down left out)
+  const groundV = (i) => {
+    const i0 = Math.max(0, i - 6), i1 = Math.min(n, i + 6), dt = Math.max(1, i1 - i0) * FOLLOW_DT;
+    return { x: (P[i1].x - P[i0].x) / dt, y: (P[i1].y - P[i0].y) / dt, z: 0 };
+  };
+  const pos = [], look = [];
+  let dir = [hx0, hy0, 0], flat = [hx0, hy0];
+  let cam = null, camV = null, lk = null, lkV = null;
+  for (let i = 0; i <= n; i++) {
+    const t = T[i], b = P[i];
+    const d = dirAt(i);
+    if (d) dir = d;
+    const hl = Math.hypot(dir[0], dir[1]);
+    if (hl > 0.05) flat = [dir[0] / hl, dir[1] / hl];
+    if (t <= ft) {
+      const a = anchorAt(S[i] - FOLLOW_BACK_M);
+      const c = { x: a.x, y: a.y, z: a.z + FOLLOW_UP_M };
+      const l = { x: b.x + dir[0] * FOLLOW_LOOK_AHEAD_M, y: b.y + dir[1] * FOLLOW_LOOK_AHEAD_M, z: b.z + dir[2] * FOLLOW_LOOK_AHEAD_M };
+      camV = cam ? { x: (c.x - cam.x) / FOLLOW_DT, y: (c.y - cam.y) / FOLLOW_DT, z: (c.z - cam.z) / FOLLOW_DT } : { x: 0, y: 0, z: 0 };
+      lkV = lk ? { x: (l.x - lk.x) / FOLLOW_DT, y: (l.y - lk.y) / FOLLOW_DT, z: (l.z - lk.z) / FOLLOW_DT } : { x: 0, y: 0, z: 0 };
+      cam = c; lk = l;
+    } else {
+      // down: ease off toward a spot behind the ball, over the bounces. A critically damped
+      // follow that keeps pace with the ball across the ground, its pull taken up over half
+      // a second from touchdown so the camera carries its speed into it instead of braking
+      const g = { x: b.x - flat[0] * SETTLE_BACK_M, y: b.y - flat[1] * SETTLE_BACK_M, z: b.z + SETTLE_UP_M };
+      const lg = { x: b.x, y: b.y, z: b.z + 0.3 };
+      const gv = groundV(i), take = smoother(ft, ft + 0.5, t);
+      const wc = SETTLE_OMEGA * take, wl = LOOK_OMEGA * take;
+      for (const k of ['x', 'y', 'z']) {
+        camV[k] += (wc * wc * (g[k] - cam[k]) + 2 * wc * (gv[k] - camV[k])) * FOLLOW_DT;
+        cam[k] += camV[k] * FOLLOW_DT;
+        lkV[k] += (wl * wl * (lg[k] - lk[k]) + 2 * wl * (gv[k] - lkV[k])) * FOLLOW_DT;
+        lk[k] += lkV[k] * FOLLOW_DT;
+      }
+    }
+    // out of the address vantage, without a jolt
+    const w = smoother(0, FOLLOW_EASE_IN_S, t);
+    const sl = plan.startLook || P[0];
+    pos.push({ x: lerp(start.x, cam.x, w), y: lerp(start.y, cam.y, w), z: lerp(start.z, cam.z, w) });
+    look.push({ x: lerp(sl.x, lk.x, w), y: lerp(sl.y, lk.y, w), z: lerp(sl.z, lk.z, w) });
+  }
+  // the last stretch: onto the spot behind the resting ball, arriving still as the ball stops
+  if (end > ft + 0.1) {
+    const b = P[n];
+    const rest = { x: b.x - flat[0] * SETTLE_BACK_M, y: b.y - flat[1] * SETTLE_BACK_M, z: b.z + SETTLE_UP_M };
+    const restLook = { x: b.x, y: b.y, z: b.z + 0.3 };
+    const from = Math.max(ft, end - FOLLOW_ARRIVE_S);
+    for (let i = 0; i <= n; i++) {
+      const a = smoother(from, end, T[i]);
+      if (a <= 0) continue;
+      for (const k of ['x', 'y', 'z']) {
+        pos[i][k] = lerp(pos[i][k], rest[k], a);
+        look[i][k] = lerp(look[i][k], restLook[k], a);
+      }
+    }
+  }
+  // above the ground and the tree crowns, lifted smoothly (and not at all at impact)
+  const need = pos.map((c, i) => {
+    let top = groundAt(c.x, c.y) + CAM_CLEARANCE_M;
+    if (treeTopAt) top = Math.max(top, treeTopAt(c.x, c.y));
+    return Math.max(0, top - c.z) * smoother(0, FOLLOW_EASE_IN_S, T[i]);
+  });
+  if (need.some((v) => v > 0)) {
+    const r = Math.round(0.25 / FOLLOW_DT);
+    const lift = boxFilter(maxFilter(need, r), r);
+    pos.forEach((c, i) => { c.z += lift[i]; });
+  }
+  return { ...plan, end: pos[pos.length - 1], path: { dt: FOLLOW_DT, pos, look }, zoom: 1 };
+}
+
+function followAt(plan, t) {
+  const { dt, pos, look } = plan.path;
+  const f = clamp(t / dt, 0, pos.length - 1), i = Math.min(pos.length - 2, Math.floor(f)), u = f - i;
+  const at = (a) => (a.length < 2 ? { ...a[0] } : { x: lerp(a[i].x, a[i + 1].x, u), y: lerp(a[i].y, a[i + 1].y, u), z: lerp(a[i].z, a[i + 1].z, u) });
+  return { pos: at(pos), look: at(look), zoom: 1 };
+}
+
 // Camera position + look target + lens zoom at sim time t.
 export function flightCameraAt(plan, t, points) {
+  if (plan.mode === 'follow') return followAt(plan, t);
   const u = plan.moves ? smooth(plan.glideStart, plan.glideEnd, t) : 0;
   const pos = glidePos(plan, u);
   const ball = pointAt(points, t) || plan.last;
