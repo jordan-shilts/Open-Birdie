@@ -190,7 +190,7 @@ function ballToPlay(ballData, clubName, clubData) {
   const slot = golfer.clubs[clubKey] || null;
   const cat = slot && slot.id ? clubById(slot.id) : null;
   const toyClub = !!(slot && slot.toy) || (cat && cat.kind === 'toy');
-  const onGreen = !game.practice && game.lie === 'green';
+  const onGreen = (game.practice ? game.practice.lie : game.lie) === 'green';   // the putting game too
   const putt = clubKey === 'PT' || (onGreen && launch0.vla < 2 && launch0.speedMph < 40);
   const info = {
     golfer: { id: golfer.id, name: golfer.name, kids: golfer.kids },
