@@ -253,6 +253,15 @@ function playShot(ballData, clubName, clubData = null, { live = false } = {}) {
   return result;
 }
 
+// A shot's carry, total and offline on flat fairway in still standard air: what a launch
+// monitor reports, so the gear comparison is never cut short by a tree or a green.
+function flatFlight(launch, putt) {
+  if (!launch || putt) return null;
+  const s = simulateShot(launch, { x: 0, y: 0 }, 0, () => 'fairway', {});
+  const r1 = (v) => Math.round(v * 10) / 10;
+  return { carry: r1(s.carryYd), total: r1(s.totalYd), offline: r1(s.offlineYd), apex: Math.round(s.apexFt) };
+}
+
 // One launch-monitor shot into the shot log (lib/shot-log.js), and what it teaches about
 // a junior in Kids mode (lib/junior.js: their typical speed, for the distance scaling).
 function logShot(play, result, before) {
@@ -266,6 +275,8 @@ function logShot(play, result, before) {
       ...(i.kids ? { k: i.kids.k } : {}),
       ...(i.toyCarryYd != null ? { toyCarry: i.toyCarryYd } : {}),
       result: { carry: result.sim?.carryYd ?? null, total: result.sim?.totalYd ?? null, offline: result.sim?.offlineYd ?? null, apex: result.sim?.apexFt ?? null },
+      // the launch monitor's numbers: the same ball on flat ground in still air, no trees
+      flat: flatFlight(result.launch, i.putt),
       course: before?.courseName || null, hole: before?.practice ? null : before?.holeRef ?? null, practice: before?.practice?.mode || null, putt: !!i.putt,
     });
   } catch (error) { console.warn(`[shot-log] ${error.message}`); }
