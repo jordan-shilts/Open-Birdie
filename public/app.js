@@ -9,6 +9,8 @@ import { ConditionsUI } from './conditions-ui.js';
 import { Lineup, CLUBS, clubByLabel, writeAutoClub } from './lineup.js';
 import { LeaguesUI } from './leagues-ui.js';
 import { renderClubPanel } from './club-panel.js';
+import { POWERUP_LOOK } from './render/kids-theme.js';
+import { openGolfers, setGolfers, refresh as refreshGolfers } from './golfers-ui.js';
 import { parseQualitySetting, qualityLabel } from './render/quality.js';
 import { parseSkySetting, SKY_ORDER, SKY_PRESETS } from './render/sky-presets.js';
 
@@ -178,8 +180,12 @@ function applyState(s) {
   if (!s.loaded) { openCourseModal(); return; }
   const pr = s.practice || null;   // driving range / mini game session (the round is paused)
   $('course-name').textContent = s.courseName.split(',')[0];
-  $('player-name').textContent = s.player ? s.player.name : 'Player 1';
-  $('player-avatar').textContent = s.player ? s.player.initials : 'P1';
+  // the golfer at the mat (lib/golfers.js); a league round's player when one is named
+  const who = s.player ? s.player.name : s.golfer ? s.golfer.name : 'Player 1';
+  $('player-name').innerHTML = `${esc(who)}${s.golfer && s.golfer.kids ? '<span class="player-kids">KIDS</span>' : ''}`;
+  $('player-avatar').textContent = s.player ? s.player.initials : who.split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase() || 'P1';
+  markSeg($('seg-kids'), s.golfer && s.golfer.kids ? 'on' : 'off');
+  $('kids-mode-sub').textContent = `${s.golfer ? `For ${s.golfer.name}: p` : 'P'}ower-ups on every course, and a child's shots scaled up to an adult's game.`;
   leaguesUI.setGameState(s);
   if (pr) {
     const closest = pr.mode === 'closest' && pr.holeRef != null;
@@ -203,6 +209,7 @@ function applyState(s) {
   }
   updateScoreChip(s);
   markSeg($('seg-gimme'), String(s.settings?.gimmeFt ?? ''));
+  renderPowerBar(s.powerups || null);
 
   // a practice target is its own "hole": a new flag, or a new ball round the green,
   // re-frames the shot from behind the ball
@@ -225,6 +232,8 @@ function applyState(s) {
       : null);
   }
   if (scene.geo) lineup.setState(s);
+  // Kids mode pick-ups on this hole: built for a new hole, collected ones pop
+  if (scene.geo) scene.setPowerTokens(s.powerups ? s.powerups.tokens : null);
   buildScorecard(s);
   renderPracticeBoard(s);
   stackShotPanel();
@@ -395,6 +404,7 @@ es.addEventListener('course-progress', (e) => {
   el.classList.remove('hidden');
 });
 es.addEventListener('leagues', (e) => leaguesUI.setData(JSON.parse(e.data)));
+es.addEventListener('golfers', (e) => setGolfers(JSON.parse(e.data)));
 es.addEventListener('league-card', (e) => leaguesUI.cardPosted(JSON.parse(e.data)));
 es.addEventListener('lm', (e) => {
   const lm = JSON.parse(e.data);
@@ -417,6 +427,7 @@ es.addEventListener('shot', (e) => {
   lineup.setFlying(true);
   flightView.startShot(shot);
   const treeCallout = treeCalloutFor(shot);
+  const powerCallout = powerCalloutFor(shot);
   const pts = shot.sim.points || [];
   let shown = 0;
   scene.playShot(shot.sim.points, shot.sim.flightTime, () => {
@@ -432,6 +443,7 @@ es.addEventListener('shot', (e) => {
     onProgress: (t) => {
       flightView.setTime(t);
       treeCallout(t);
+      powerCallout(t);
       // the map traces the ball, a few times a second
       let i = shown;
       while (i < pts.length && pts[i].t <= t) i++;
@@ -501,6 +513,14 @@ function showShotData(shot, plan = null, view = 'live') {
     vs.innerHTML = `vs plan: <b class="${dc >= 0 ? 'up' : 'down'}">${dc >= 0 ? '+' : '−'}${Math.abs(dc)} yd</b> carry`
       + (Math.abs(off) >= 1 ? `, <b>${Math.abs(off)} yd ${off > 0 ? 'right' : 'left'}</b> of the line` : ', on line');
   } else vs.innerHTML = '';
+  // a toy ball and Kids mode (lib/balls.js, lib/junior.js): what was measured, how far that
+  // ball really went, and what the game played
+  const bp = shot.ballPlay, bl = $('sd-ball');
+  const parts = [];
+  if (bp && bp.golfBall) parts.push(`${esc(bp.ball.name)} <b>${bp.measured.speedMph.toFixed(0)} mph</b>${bp.toyCarryYd != null ? `, flew <b>${bp.toyCarryYd.toFixed(0)} yd</b>` : ''} → golf ball <b>${bp.golfBall.speedMph.toFixed(0)}</b>`);
+  if (bp && bp.kids) parts.push(`Kids mode <b>× ${bp.kids.k}</b> → <b>${bp.kids.speedMph.toFixed(0)} mph</b>, like an ${esc(bp.kids.playLike.toLowerCase())}`);
+  bl.innerHTML = parts.join('<br>');
+  bl.classList.toggle('hidden', !parts.length);
   stackShotPanel();
   showClubCard(shot);
 }
@@ -549,6 +569,58 @@ function showHoleIntro(s) {
   const facts = [`Par ${s.par}`, `${s.scorecardYd ?? s.lengthYd} yd${s.playTee ? ` (${s.playTee})` : ''}`,
     s.handicap != null ? `HCP ${s.handicap}` : null].filter(Boolean).join(' · ');
   showToast(esc(title), esc(note ? `${facts} — ${note}` : facts), 7000);
+}
+
+// Kids mode: the power-up ready for the next shot (big, glowing) and the pocket below it;
+// a tap on a pocketed one swaps it in (POST /api/powerup).
+function renderPowerBar(pu) {
+  const el = $('powerbar');
+  if (!pu) { el.classList.add('hidden'); el.innerHTML = ''; return; }
+  const look = (t) => POWERUP_LOOK[t] || { icon: '?', color: '#fff', label: t };
+  const ready = pu.armed ? look(pu.armed) : null;
+  const slots = pu.pocket.map((t, i) => {
+    const l = look(t);
+    return `<button type="button" class="pw" data-slot="${i}" style="--pw:${l.color}" title="${esc(l.label)}: use next">${l.icon}</button>`;
+  }).join('');
+  el.innerHTML = `<span class="pw-lbl">POWER-UP</span>
+    ${ready ? `<span class="pw ready" style="--pw:${ready.color}" title="${esc(ready.label)}">${ready.icon}</span><span class="pw-name">${esc(ready.label)}</span>`
+      : '<span class="pw ready empty" aria-hidden="true"></span><span class="pw-name">Hit one to grab it</span>'}
+    ${pu.bigCup ? '<span class="pw-cup">⭐ Giant cup on this hole</span>' : ''}
+    ${slots}`;
+  el.classList.remove('hidden');
+  el.querySelectorAll('button.pw').forEach((b) => {
+    b.onclick = () => fetch('/api/powerup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ slot: +b.dataset.slot }) }).catch(() => {});
+  });
+}
+
+// Kids mode: each pick-up the ball collected pops the moment the replay reaches it,
+// with its name; the one used on this shot is named as the ball is struck.
+function powerCalloutFor(shot) {
+  const pu = shot.powerups;
+  if (!pu) return () => {};
+  const pts = shot.sim.points || [];
+  const tokens = new Map(((state && state.powerups && state.powerups.tokens) || []).map((t) => [t.id, t]));
+  const pops = (pu.collected || []).map((c) => {
+    const tok = tokens.get(c.id);
+    const p = tok ? pts.find((q) => Math.hypot(q.x - tok.x, q.y - tok.y) < 7) : null;
+    return { ...c, t: p ? p.t : 0, done: false };
+  });
+  let usedShown = !pu.used;
+  return (t) => {
+    if (!usedShown) {
+      usedShown = true;
+      const l = POWERUP_LOOK[pu.used];
+      if (l) showToast(`${l.icon} ${l.label}!`, '', 2200);
+    }
+    for (const p of pops) {
+      if (p.done || t < p.t) continue;
+      p.done = true;
+      const left = [...tokens.values()].filter((tk) => !pops.some((q) => q.done && q.id === tk.id));
+      scene.setPowerTokens(left);
+      const l = POWERUP_LOOK[p.type];
+      if (l) showToast(`${l.icon} You got ${l.label}!`, p.type === 'bigcup' ? 'The cup is giant for the rest of this hole' : 'Ready for your next shot', 2600);
+    }
+  };
 }
 
 // "Tree!" the moment the replay reaches the ball's first tree contact (a `tree` sim
@@ -837,6 +909,13 @@ $('btn-restart').onclick = () => { reviewHole = null; fetch('/api/reset', { meth
 $('btn-changecourse').onclick = () => { $('scorecard').classList.add('hidden'); openCourseModal(); };
 $('btn-practice').onclick = () => $('practice').classList.toggle('hidden');
 $('btn-course').onclick = () => { closeMenu(); openCourseModal(); };
+$('btn-golfers').onclick = () => { closeMenu(); openGolfers(); };
+// Kids mode for the golfer at the mat (lib/golfers.js): power-ups everywhere, shots scaled
+segmented($('seg-kids'), [['on', 'On'], ['off', 'Off']], '', (v) => {
+  markSeg($('seg-kids'), v);
+  fetch('/api/golfers', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'kids', on: v === 'on' }) })
+    .then(() => refreshGolfers()).catch(() => {});
+});
 
 // the menu (top right): a settings drawer from the right edge; the panels' close buttons
 function setMenu(open) {
@@ -865,6 +944,7 @@ document.querySelectorAll('#main-menu .hub-tile').forEach((t) => t.addEventListe
 const STAGE = [
   ['scorecard', ['btn-score', 'btn-score-tile'], true],
   ['saved-panel', ['btn-saved'], true],
+  ['golfer-panel', ['btn-golfers'], true],
   ['games-menu', ['btn-games'], true],
   ['league-panel', ['btn-league'], true],
   ['conditions', ['cond-widget'], true],
@@ -1308,6 +1388,7 @@ function cardHtml(c, kind, i) {
     c.yards ? `${Math.round(c.yards).toLocaleString('en-US')} yd` : null].filter(Boolean).join(' · ');
   const tags = kind === 'featured'
     ? '<i class="tag get">Download</i>' + (c.researched ? '<i class="tag">Scorecard</i>' : '')
+    : kind === 'kids' ? (c.current ? '<i class="tag now">Playing</i>' : '') + '<i class="tag kids">No download</i>'
     : (c.current ? '<i class="tag now">Playing</i>' : '') + (c.hd ? '<i class="tag">HD</i>' : '') +
       (c.researched ? '<i class="tag">Scorecard</i>' : '') + (playedAgo(c.lastUsed) ? `<i class="tag dim">${playedAgo(c.lastUsed)}</i>` : '');
   const words = `${c.name} ${c.place || ''}`.toLowerCase();
@@ -1320,8 +1401,10 @@ function cardHtml(c, kind, i) {
 function renderLibrary() {
   const el = $('course-lib');
   if (!library) { el.innerHTML = '<div class="cm-empty"><span class="loading-spin"></span>Loading your courses…</div>'; return; }
-  const yours = library.courses || [], feat = library.featured || [];
+  const yours = library.courses || [], feat = library.featured || [], kids = library.builtin || [];
   el.innerHTML =
+    (kids.length ? `<div class="cm-sec"><span class="lbl">KIDS · <b data-count="kids">${kids.length}</b></span><span class="cm-sub">Built in, no download. Plays like any course; power-ups come with Kids mode</span></div>
+      <div class="cm-grid" data-sec="kids">${kids.map((c, i) => cardHtml(c, 'kids', i)).join('')}</div>` : '') +
     (yours.length ? `<div class="cm-sec"><span class="lbl">YOUR COURSES · <b data-count="yours">${yours.length}</b></span><span class="cm-sub">Downloaded, so they load in seconds</span></div>
       <div class="cm-grid" data-sec="yours">${yours.map((c, i) => cardHtml(c, 'yours', i)).join('')}</div>` : '') +
     (feat.length ? `<div class="cm-sec"><span class="lbl">FEATURED · <b data-count="featured">${feat.length}</b></span><span class="cm-sub">A click downloads one: about a minute the first time</span></div>
@@ -1339,7 +1422,7 @@ function applyFilter() {
     const have = wordsOf(card.dataset.words);
     card.classList.toggle('hidden', !words.every((w) => have.some((h) => h.startsWith(w))));
   }
-  for (const sec of ['yours', 'featured']) {
+  for (const sec of ['kids', 'yours', 'featured']) {
     const n = document.querySelectorAll(`#course-lib .cm-grid[data-sec="${sec}"] .cm-card:not(.hidden)`).length;
     const b = document.querySelector(`#course-lib [data-count="${sec}"]`);
     if (b) b.textContent = n;
@@ -1362,12 +1445,15 @@ function markLibSel(i) {
   if (libSel >= 0) cards[libSel].scrollIntoView({ block: 'nearest' });
 }
 async function playCard(card) {
-  const c = card.dataset.kind === 'featured' ? library.featured[+card.dataset.i] : library.courses[+card.dataset.i];
+  const kind = card.dataset.kind;
+  const c = kind === 'featured' ? library.featured[+card.dataset.i]
+    : kind === 'kids' ? library.builtin[+card.dataset.i] : library.courses[+card.dataset.i];
   if (!c) return;
   if (c.current && state?.loaded) { closeCourseModal(); return; }
   document.querySelectorAll('#course-lib .cm-card.loading').forEach((x) => x.classList.remove('loading'));
   card.classList.add('loading');
-  await pickCourse(c.file ? { cached: c.file, name: c.name } : { osmType: c.osmType, osmId: c.osmId, name: c.name, lat: c.lat, lon: c.lon });
+  await pickCourse(c.builtin ? { source: { kind: 'builtin', slug: c.builtin }, name: c.name }
+    : c.file ? { cached: c.file, name: c.name } : { osmType: c.osmType, osmId: c.osmId, name: c.name, lat: c.lat, lon: c.lon });
   card.classList.remove('loading');
 }
 

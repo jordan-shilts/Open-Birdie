@@ -5,6 +5,37 @@ All notable changes to Open-Birdie are documented here.
 ## [Unreleased]
 
 ### Added
+- **Dino Valley, a kids course built into the game** (`lib/builtin-courses.js`): nine holes, par 34, 2,860 yd, round
+  a volcano, a castle hill, a lagoon, a pirate cove and a rainbow pond, with a big low-poly landmark by every hole
+  (dinosaur, volcano with lava and smoke, flamingo, rocket, castle, pirate ship, rainbow, windmill, treasure
+  chest) and balloons behind the first tee and the last green (`public/render/kids-theme.js`). Generated from hole
+  plans with a fixed seed, so it needs no download; it is listed under **Kids** in the course picker. Courses now
+  have a second identity kind for this, `builtin:<slug>` (`lib/course-identity.js`, `lib/course-key.js`); OSM
+  identities are unchanged, so no fingerprint or HD bundle moves.
+- **Power-ups** (`lib/powerups.js`): glowing pick-ups with a light beam in each hole's landing zones (the drive
+  zone, a par 5's lay-up zone, short of the green). A ball that flies low past one, lands or rolls near it
+  collects it: Rocket Ball (about a fifth more carry), Laser Shot (starts straight, barely curves), Super Bounce,
+  Wind Stopper, Water Skipper, Magnet Ball (a finish within 30 yd is pulled three quarters of the way in, putts
+  too) and Giant Cup (three times as wide for the rest of the hole). The first is ready for the next shot, more
+  wait in a pocket of three that a tap swaps in. On a kids course for every golfer, and on every course in Kids
+  mode; a golfer can turn them off. A mulligan puts back what the shot picked up.
+- **Golfers & gear** (menu tile; `lib/golfers.js`, `public/golfers-ui.js`): golfer profiles with their ball and
+  clubs. Balls from a catalog of 60 current models (make, model, layers, cover, compression from the BallCaddie
+  2026 chart) plus range, foam, perforated and toy balls, or a ball the golfer weighs and measures; clubs from
+  current and recent drivers, woods, hybrids, irons, wedges, putters, junior sets and toy sets, with lofts and,
+  for a toy club, its head weight and length (`lib/gear-catalog.js`).
+- **Kids mode** on a golfer's profile (and a switch in the menu): power-ups everywhere, and a child's shot scaled
+  up to an adult's game (`lib/junior.js`): ball speed x k, with k the reference adult (average amateur, scratch or
+  tour, from TrackMan's averages) over the junior's own typical speed for the club, learned from their last 30
+  shots (from three), or their age before that (U.S. Kids Golf's driver speeds by age) or a fixed boost. Launch
+  angle, start line and spin axis are kept, so a push or a slice plays as one. The shot panel shows the factor.
+- **Practice and toy balls fly on their own physics** (`lib/balls.js`; `opts.ball` in `lib/physics.js`): mass,
+  size, a constant drag coefficient and reduced lift. The game shows how far the toy ball itself went, then plays
+  the golf ball the same swing would have sent (club speed from the monitor, else from the toy ball's speed by
+  the impact formula with the toy head's weight). A golf ball's flight is unchanged to the last bit.
+- **Every shot is logged with its gear** (`lib/shot-log.js`, `data/shot-log.jsonl`) and **Gear data** compares the
+  golfer's balls and clubs from real-gear shots only (no Kids mode, toy balls or toy clubs, no putts): club and
+  ball speed, smash, launch, spin, carry, carry per mph of club speed and offline spread, per club and overall.
 - **A course download engine** — `npm run download:courses` brings in courses we don't have, built the way the
   featured courses were (`tools/download-courses.mjs`). It runs the cloud's own build (`cloud/builder.js`) on
   this computer: OSM holes and surfaces, the 1 m lidar terrain and NDVI classmap, OSM buildings and nearby

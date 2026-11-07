@@ -48,6 +48,7 @@ import {
 } from './capture-performance.js';
 import { HoleFlyover, treeCeiling } from './flyover.js';
 import { GoogleTiles } from './google-tiles.js';
+import { KidsTheme } from './kids-theme.js';
 
 const V = (x, y, z) => new THREE.Vector3(x, z, -y); // sim -> three
 const _turnAxis = new THREE.Vector3(), _turnQ = new THREE.Quaternion();
@@ -236,6 +237,8 @@ export class GolfScene {
     this._resCalm = 0;
     this.setQuality(quality, { rebuild: false });
     this.flyover = new HoleFlyover(this); // hole flyover camera (flyover.js)
+    // the kids course's landmarks and balloons, and Kids mode's power-up pick-ups (kids-theme.js)
+    this.kidsTheme = new KidsTheme(this.scene, V, (x, y) => this.hAt(x, y));
     this.googleTiles = new GoogleTiles(this); // optional Google 3D tiles around the course (google-tiles.js; inert without a key)
     this._animationLoopLive = true;
     this._captureFixedTime = null;
@@ -691,6 +694,16 @@ export class GolfScene {
         buildRakes(bunkers, (x, y) => this.hAt(x, y), V).meshes.forEach((m) => group.add(m));
       } catch (e) { console.warn('[render] rakes skipped:', e && e.message); }
     }
+
+    // the kids course: a landmark by every hole, balloons (purely visual)
+    this.kidsTheme.clearTokens();
+    try {
+      const pondLevel = (x, y) => {
+        for (const p of this._ponds || []) if (pointInPoly(x, y, p.poly)) return p.level;
+        return null;
+      };
+      this.kidsTheme.build(geo, group, pondLevel);
+    } catch (e) { console.warn('[render] kids theme skipped:', e && e.message); }
 
     this.courseGroup = group;
     this.scene.add(group);
@@ -1645,6 +1658,13 @@ export class GolfScene {
     this._clearTrail();
   }
 
+  // Kids mode's pick-ups on this hole (state.powerups.tokens); ones that went missing
+  // since the last call were collected and pop.
+  setPowerTokens(list) {
+    if (!list) this.kidsTheme.clearTokens();
+    else this.kidsTheme.setTokens(list);
+  }
+
   setBall(p) {
     this.ballSim = { x: p.x, y: p.y };
     const z = this.hAt(p.x, p.y);
@@ -2200,6 +2220,7 @@ export class GolfScene {
 
     this._updateMarkers();
     this._updateShotFx(frameTime);
+    this.kidsTheme.update(frameTime, dt);
     this._haze?.update(this.camera);
     if (this._treeWind) this._treeWind(frameTime);
     const treesMoved = this._treeField ? this._treeField.update(this.camera, frameTime) : false;

@@ -25,16 +25,22 @@ const {
 } = require('./lib/course-enrichment');
 const { serveCourseArtRequest } = require('./lib/course-art-http');
 const { createCourseDiagnostic, sanitizePublicText } = require('./lib/course-diagnostics');
-const { normalizeCourseSource } = require('./lib/course-identity');
+const { normalizeCourseSource, isBuiltinSource } = require('./lib/course-identity');
 const { packageKeyFor, parsePackageKey } = require('./lib/course-package');
 const { prepareCourseCandidate } = require('./lib/resolved-course-package');
-const { Game, CLUB_FULL } = require('./lib/game');
+const { Game, CLUB_FULL, launchFromBall, shotClubKey } = require('./lib/game');
 const { clubDelivery } = require('./lib/club-delivery');
 const { PRESETS, conditionsState, loadConditionsFile, saveConditionsFile } = require('./lib/conditions');
 const { normalizeSettings, loadSettingsFile, saveSettingsFile } = require('./lib/settings');
 const { createBag } = require('./lib/bag');
 const { createSavedShots } = require('./lib/saved-shots');
 const { createLeagues, LeagueError, initials } = require('./lib/leagues');
+const { createGolfers, GolferError } = require('./lib/golfers');
+const { resolveBall } = require('./lib/balls');
+const { golfEquivalent, adultEquivalent, learnRatio, boostFor, PLAY_LIKE, AGE_DRIVER_MPH } = require('./lib/junior');
+const { createShotLog } = require('./lib/shot-log');
+const { BALL_CATALOG, CLUB_CATALOG, SLOT_KINDS, SLOT_LOFT, clubById } = require('./lib/gear-catalog');
+const { simulateShot } = require('./lib/physics');
 const { PredictError, predictCarries, predictShot } = require('./lib/predict');
 const { serveHdAsset, publicHdMetadata, pickDescriptor } = require('./lib/hd-http');
 const { makeNonce, verifyReadinessAck } = require('./lib/hd-readiness');
@@ -95,6 +101,28 @@ function setGamePlayer() {
   game.player = p ? { id: p.id, name: p.name, initials: initials(p.name), handicap: p.handicap } : null;
 }
 setGamePlayer();
+// Golfer profiles (lib/golfers.js): who is at the mat, their ball and clubs, Kids mode;
+// and every shot with its gear (lib/shot-log.js) for the gear comparison.
+const golfers = createGolfers({ dataDir: DATA_DIR });
+const shotLog = createShotLog({ dataDir: DATA_DIR });
+// The golfers as the panel shows them: a Kids mode golfer with the driver's distance boost.
+function golfersView() {
+  const list = golfers.list();
+  return {
+    ...list,
+    golfers: list.golfers.map((g) => {
+      if (!g.kids) return g;
+      const ball = resolveBall(g.ball);
+      const dr = g.clubs.DR && g.clubs.DR.id ? clubById(g.clubs.DR.id) : null;
+      return { ...g, boost: boostFor(g, 'DR', { toy: ball.toy || !!(g.clubs.DR && g.clubs.DR.toy) || (dr && dr.kind === 'toy') }) };
+    }),
+  };
+}
+function setGameGolfer() {
+  const g = golfers.active();
+  game.golfer = g ? { id: g.id, name: g.name, kids: g.kids, powerups: g.powerups } : null;
+}
+setGameGolfer();
 const sseClients = new Set();
 // HD bundle runtime state, kept OUTSIDE the serializable course object so absolute
 // paths + Float32 heights never leak through course JSON. An ARRAY — one descriptor
@@ -139,8 +167,9 @@ oc.on('shot', (shot) => {
   if (SPEED_SCALE !== 1 && typeof shot.ball.Speed === 'number') shot.ball.Speed *= SPEED_SCALE;
   console.log(`[OC] shot: ${shot.ball.Speed} mph, VLA ${shot.ball.VLA}, HLA ${shot.ball.HLA}, spin ${shot.ball.TotalSpin}${shot.clubName ? ' (' + shot.clubName + ')' : ''}`);
   const from = shotOrigin();
-  const result = playShot(shot.ball, shot.clubName, shot.club);
-  recordBagShot(shot, result, from);
+  const result = playShot(shot.ball, shot.clubName, shot.club, { live: true });
+  // the bag predicts an adult's own golf-ball shots: not Kids mode, not a toy ball
+  if (!result || !result.ballPlay || !result.ballPlay.changed) recordBagShot(shot, result, from);
 });
 oc.on('error', (err) => {
   if (err.code === 'EADDRINUSE') {
@@ -148,11 +177,64 @@ oc.on('error', (err) => {
   } else console.error('[OC]', err.message);
 });
 
-function playShot(ballData, clubName, clubData = null) {
+// The ball the golfer hits and Kids mode (lib/balls.js, lib/junior.js): what the monitor
+// measured -> the golf ball that swing would have sent -> in Kids mode, an adult's shot.
+// Returns { ball: Open Connect ball data to play, info: result.ballPlay } (info null:
+// played as measured).
+function ballToPlay(ballData, clubName, clubData) {
+  const golfer = golfers.active();
+  const launch0 = launchFromBall(ballData);
+  if (!golfer || !launch0) return { ball: ballData, info: null, golfer, launch0 };
+  const clubKey = shotClubKey(clubName, game.selectedClub) || 'I7';
+  const ball = resolveBall(golfer.ball);
+  const slot = golfer.clubs[clubKey] || null;
+  const cat = slot && slot.id ? clubById(slot.id) : null;
+  const toyClub = !!(slot && slot.toy) || (cat && cat.kind === 'toy');
+  const onGreen = !game.practice && game.lie === 'green';
+  const putt = clubKey === 'PT' || (onGreen && launch0.vla < 2 && launch0.speedMph < 40);
+  const info = {
+    golfer: { id: golfer.id, name: golfer.name, kids: golfer.kids },
+    ball: { id: ball.id, name: ball.name, kind: ball.kind, toy: ball.toy, estimated: ball.estimated || [] },
+    club: { key: clubKey, name: cat ? `${cat.make} ${cat.model}` : [slot?.make, slot?.model].filter(Boolean).join(' ') || null, toy: toyClub },
+    measured: { speedMph: launch0.speedMph, vla: launch0.vla, hla: launch0.hla, totalSpin: launch0.totalSpin, spinAxis: launch0.spinAxis },
+    putt,
+    changed: false,
+  };
+  const clubSpeed = clubData && Number.isFinite(+clubData.Speed) && +clubData.Speed > 0 ? +clubData.Speed : null;
+  if (clubSpeed) info.measured.clubSpeedMph = clubSpeed;
+  let launch = launch0;
+  if (ball.toy && !putt) {
+    // how far the toy ball itself went (its own weight, size and air), then its golf ball
+    const own = simulateShot({ ...launch0, totalSpin: launch0.totalSpin || 1500 }, { x: 0, y: 0 }, 0, () => 'fairway', { ball: ball.physics, carryOnly: true });
+    info.toyCarryYd = Math.round(own.carryYd * 10) / 10;
+    const eq = golfEquivalent(launch0, ball, { clubKey, clubSpeedMph: clubSpeed, toyHeadG: slot?.toy?.headG || null });
+    launch = eq.launch;
+    info.golfBall = { speedMph: launch.speedMph, clubSpeedMph: eq.clubSpeedMph, from: eq.how };
+    info.changed = true;
+  }
+  if (golfer.kids && !putt) {
+    const golfSpeed = launch.speedMph;
+    const adult = adultEquivalent(launch, golfer, clubKey, { spinMeasured: !ball.toy && launch0.totalSpin > 0, toy: ball.toy || toyClub });
+    launch = adult.launch;
+    info.kids = { k: adult.k, from: adult.source, playLike: adult.playLike, speedMph: launch.speedMph, golfSpeedMph: golfSpeed };
+    info.changed = true;
+  }
+  if (!info.changed) return { ball: ballData, info, golfer, launch0 };
+  info.played = { speedMph: launch.speedMph, totalSpin: launch.totalSpin };
+  return {
+    ball: { ...ballData, Speed: launch.speedMph, VLA: launch.vla, HLA: launch.hla, TotalSpin: launch.totalSpin, SpinAxis: launch.spinAxis, BackSpin: undefined, SideSpin: undefined },
+    info, golfer, launch0,
+  };
+}
+
+function playShot(ballData, clubName, clubData = null, { live = false } = {}) {
   const before = game.course ? game.state() : null;   // where the ball is hit from
-  const result = game.handleShot(ballData, clubName);
+  const play = ballToPlay(ballData, clubName, clubData);
+  const result = game.handleShot(play.ball, clubName);
   if (!result) return null;
   result.shotId = ++shotSeq;
+  if (play.info) result.ballPlay = play.info;
+  if (live && play.info) logShot(play, result, before);
   // the club card (public/club-panel.js): the monitor's club data, the rest from the ball
   result.clubData = clubDelivery(clubData, ballData, result.clubKey, { isPutt: !!result.sim?.isPutt });
   const pr = before.practice || null;
@@ -169,6 +251,29 @@ function playShot(ballData, clubName, clubData = null) {
   updatePlayerInfo();
   postLeagueRound();
   return result;
+}
+
+// One launch-monitor shot into the shot log (lib/shot-log.js), and what it teaches about
+// a junior in Kids mode (lib/junior.js: their typical speed, for the distance scaling).
+function logShot(play, result, before) {
+  const i = play.info;
+  try {
+    shotLog.append({
+      at: Date.now(), golfer: { id: i.golfer.id, name: i.golfer.name }, kids: !!i.golfer.kids,
+      club: i.club, ball: { id: i.ball.id, name: i.ball.name, kind: i.ball.kind },
+      measured: { speed: i.measured.speedMph, vla: i.measured.vla, hla: i.measured.hla, spin: i.measured.totalSpin, spinAxis: i.measured.spinAxis, ...(i.measured.clubSpeedMph ? { clubSpeed: i.measured.clubSpeedMph } : {}) },
+      played: i.played ? { speed: i.played.speedMph, spin: i.played.totalSpin } : null,
+      ...(i.kids ? { k: i.kids.k } : {}),
+      ...(i.toyCarryYd != null ? { toyCarry: i.toyCarryYd } : {}),
+      result: { carry: result.sim?.carryYd ?? null, total: result.sim?.totalYd ?? null, offline: result.sim?.offlineYd ?? null, apex: result.sim?.apexFt ?? null },
+      course: before?.courseName || null, hole: before?.practice ? null : before?.holeRef ?? null, practice: before?.practice?.mode || null, putt: !!i.putt,
+    });
+  } catch (error) { console.warn(`[shot-log] ${error.message}`); }
+  if (i.golfer.kids && !i.putt) {
+    const golfSpeed = i.kids ? i.kids.golfSpeedMph : i.measured.speedMph;
+    const ratio = learnRatio(golfSpeed, i.club.key, play.golfer);
+    if (ratio != null) golfers.learn(i.golfer.id, ratio);
+  }
 }
 
 // A round started from a league posts its card the moment the round is finished: the
@@ -382,6 +487,8 @@ const activationManager = createCourseActivationManager({
       contentRevision: resolvedPackage.contentRevision,
     });
     broadcast('state', game.state());
+    // a built-in course (the kids course) has no file in the cache and no map to enrich
+    if (isBuiltinSource(candidate.baseCourse.source)) return;
     const key = packageKeyFor(candidate.baseCourse.source);
     courseCache.touch(key);
     trimCourseCache(key);
@@ -427,6 +534,16 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/state') return json(res, game.state());
     if (p === '/api/clubs') return json(res, CLUB_FULL);
+    // golfer profiles, the gear catalog and the gear comparison (lib/golfers.js,
+    // lib/gear-catalog.js, lib/shot-log.js)
+    if (p === '/api/golfers' && req.method === 'GET') return json(res, golfersView());
+    if (p === '/api/gear/catalog') {
+      return json(res, {
+        balls: BALL_CATALOG, clubs: CLUB_CATALOG, slotKinds: SLOT_KINDS, slotLoft: SLOT_LOFT,
+        playLike: Object.fromEntries(Object.entries(PLAY_LIKE).map(([k, v]) => [k, v.label])), ages: Object.keys(AGE_DRIVER_MPH).map(Number),
+      });
+    }
+    if (p === '/api/gear/stats') return json(res, shotLog.stats({ golferId: url.searchParams.get('golfer') || null }));
     // Shot lineup: conditions, predictions, the player's bag (lib/conditions.js,
     // lib/predict.js, lib/bag.js).
     if (p === '/api/conditions' && req.method !== 'POST') {
@@ -496,6 +613,33 @@ const server = http.createServer(async (req, res) => {
           TotalSpin: +body.spin || 0, SpinAxis: +body.spinAxis || 0,
         }, undefined, club);
         return json(res, { ok: true });
+      }
+      // golfers: {action: 'select', id} | {action: 'save', golfer} (no id: a new one) |
+      // {action: 'delete', id} | {action: 'kids', on} (the active golfer's Kids mode) |
+      // {action: 'relearn', id} (forget a junior's learned speed)
+      if (p === '/api/golfers') {
+        try {
+          let golfer = null;
+          if (body.action === 'select') golfer = golfers.select(String(body.id || ''));
+          else if (body.action === 'save') golfer = golfers.save(body.golfer || {});
+          else if (body.action === 'delete') golfers.remove(String(body.id || ''));
+          else if (body.action === 'kids') golfer = golfers.save({ id: golfers.active().id, kids: !!body.on });
+          else if (body.action === 'relearn') golfers.forgetLearned(String(body.id || ''));
+          else return json(res, { ok: false, error: 'Unknown action' }, 400);
+          setGameGolfer();
+          broadcast('golfers', golfersView());
+          broadcast('state', game.state());
+          return json(res, { ok: true, golfer, ...golfersView() });
+        } catch (error) {
+          if (error instanceof GolferError) return json(res, { ok: false, error: error.message }, error.status);
+          throw error;
+        }
+      }
+      // a pocketed power-up for the next shot (lib/powerups.js): {slot: 0..2}
+      if (p === '/api/powerup') {
+        const ok = game.armPowerUp(Number(body.slot));
+        if (ok) broadcast('state', game.state());
+        return json(res, { ok, powerups: game.state().powerups || null }, ok ? 200 : 409);
       }
       if (p === '/api/aim') {
         game.setAimOffset(body.offset);
@@ -822,6 +966,9 @@ function courseGeometry() {
   return {
     name,
     origin,
+    // a kids course's landmarks and balloons (lib/builtin-courses.js, public/render/kids-theme.js)
+    theme: game.course.theme || null,
+    kids: !!game.course.kids,
     surfaces,
     boundary,
     holes,
