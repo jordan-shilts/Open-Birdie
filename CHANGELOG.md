@@ -5,6 +5,12 @@ All notable changes to Open-Birdie are documented here.
 ## [Unreleased]
 
 ### Added
+- **The club follows the launch monitor** — a club picked on the launch monitor (OpenFlight's screen or phone)
+  is now picked here too, so both always show the club being hit. OpenFlight names its club in each heartbeat
+  and shot (`ClubName`, a GSPro code such as `I5`); when that name changes, Open-Birdie selects the club
+  without sending anything back (`lib/openconnect.js` `club` event, `rememberClub`). The first name on a
+  link is only remembered, so the club picked here and sent in the greeting still wins at connect. Picking
+  a club here still reaches the monitor as before.
 - **Every sky kept for offline play** — once the game is online, it downloads Morning, Golden hour, Overcast
   and Sea fog in the background (15 s after startup, one at a time, about 62 MB once) and keeps them in
   `data/sky-cache`, so all five skies work with no internet, not only the ones picked before

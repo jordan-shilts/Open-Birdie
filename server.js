@@ -138,6 +138,14 @@ oc.on('disconnected', () => {
   broadcast('lm', lmStatus);
 });
 oc.on('status', (s) => { lmStatus.ready = s.ready; broadcast('lm', lmStatus); });
+oc.on('club', (name) => {
+  const before = game.selectedClub;
+  const selected = game.setSelectedClub(name);
+  if (!selected || selected === before) return;   // a club we don't know, or no change
+  oc.rememberClub(toOpenConnectClub(selected));
+  console.log(`[OC] club picked on the launch monitor: ${selected}`);
+  broadcast('state', game.state());
+});
 oc.on('duplicate', (d) => console.log(`[OC] shot #${d.shotNumber} sent again after a dropped link; already played`));
 oc.on('shot', (shot) => {
   if (SPEED_SCALE !== 1 && typeof shot.ball.Speed === 'number') shot.ball.Speed *= SPEED_SCALE;

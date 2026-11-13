@@ -114,3 +114,44 @@ test('resend check: same number with different data, unnumbered shots, and old s
   assert.equal(oc._isResend({ DeviceID: 'x', ShotNumber: 2, BallData: ball }, 40), false);
   assert.equal(oc._isResend({ DeviceID: 'x', ShotNumber: 2, BallData: ball }, 40 + 61000), false);
 });
+
+test("the launch monitor's club changes are followed; its first club on a link is only remembered", async (t) => {
+  const oc = new OpenConnectServer(0);
+  oc.start();
+  await new Promise((resolve) => oc.server.once('listening', resolve));
+  t.after(() => oc.server.close());
+  const followed = [];
+  oc.on('club', (club) => followed.push(club));
+  const sock = net.connect(oc.server.address().port, '127.0.0.1');
+  t.after(() => sock.destroy());
+  const replies = collect(sock, 6);   // greeting + five heartbeat replies, nothing else
+  await new Promise((resolve) => sock.once('connect', resolve));
+  const beat = (club) => JSON.stringify({ DeviceID: 'OpenFlight', ShotNumber: 0, ShotDataOptions: { IsHeartBeat: true }, ClubName: club });
+  for (const club of ['H3', 'H3', 'i5', 'I5', 'I8']) {
+    sock.write(beat(club));
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+  const got = await replies;
+  assert.deepEqual(followed, ['I5', 'I8'], 'the first H3 may predate our greeting; repeats are not changes');
+  assert.equal(got.filter((r) => r.Code === 201).length, 1, 'following the monitor sends nothing back');
+});
+
+test('a remembered club rides the next greeting without being sent now', async (t) => {
+  const oc = new OpenConnectServer(0);
+  oc.start();
+  await new Promise((resolve) => oc.server.once('listening', resolve));
+  t.after(() => oc.server.close());
+  const first = net.connect(oc.server.address().port, '127.0.0.1');
+  t.after(() => first.destroy());
+  const firstReplies = [];
+  first.on('data', (chunk) => firstReplies.push(chunk.toString('utf8')));
+  await new Promise((resolve) => first.once('connect', resolve));
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  oc.rememberClub('I5');
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(firstReplies.join('').split('"Code":201').length - 1, 1, 'only the greeting');
+  const second = net.connect(oc.server.address().port, '127.0.0.1');
+  t.after(() => second.destroy());
+  const [greeting] = await collect(second, 1);
+  assert.equal(greeting.Player.Club, 'I5');
+});
