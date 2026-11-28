@@ -239,7 +239,7 @@ export class Lineup {
     else this.predict();
   }
 
-  async refreshCarries() {
+  async _loadCarries() {
     try {
       const r = await fetch('/api/carries');
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -247,6 +247,19 @@ export class Lineup {
     } catch {
       this.carries = null;   // not ready yet (409 until the terrain is), or an older server
     }
+  }
+
+  // Another player is up at the same lie: every club's numbers from their bag. The club
+  // in hand stays, and nothing is told to the server: a club picked on the launch
+  // monitor since this lie began must not be sent back over it.
+  async refreshBag() {
+    await this._loadCarries();
+    this._renderDock();
+    this.predict();
+  }
+
+  async refreshCarries() {
+    await this._loadCarries();
     const s = this.state;
     // the auto pick waits for real carries; a club the player chose here stands
     if (this._pickPending && this.carries?.recommended && s) {
