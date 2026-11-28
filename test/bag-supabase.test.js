@@ -304,8 +304,8 @@ test('supabase.json: the store is chosen only for a usable file with the publish
 
   write({ url: `${PROJECT}/rest/v1/`, key: ` ${KEY} ` });
   assert.deepEqual(readSupabaseConfig(file, log), { url: PROJECT, key: KEY, player: 'default' });
-  write({ url: PROJECT, key: KEY, player: 'jordan' });
-  assert.equal(readSupabaseConfig(file, log).player, 'jordan');
+  write({ url: PROJECT, key: KEY, player: 'morgan' });
+  assert.equal(readSupabaseConfig(file, log).player, 'morgan');
   const bag = new Bag({ store: createStore({ dataDir: dir, log, fetchImpl: fakeSupabase().fetch }), log });
   assert.equal(bag.summary().store, 'supabase');
   bag.store.close();

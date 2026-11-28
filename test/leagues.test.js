@@ -32,12 +32,12 @@ function threePlayerLeague(scoring = 'net') {
 
 test('roster: names are tidied and unique, handicaps clamped, the first player is active', () => {
   const lg = createLeagues({ dataDir: tmpDir(), log: quiet });
-  const p = lg.addPlayer({ name: '  Jordan   Shilts ', handicap: '12.44' });
-  assert.equal(p.name, 'Jordan Shilts');
+  const p = lg.addPlayer({ name: '  Morgan   Parker ', handicap: '12.44' });
+  assert.equal(p.name, 'Morgan Parker');
   assert.equal(p.handicap, 12.4);
   assert.equal(lg.state().activePlayerId, p.id);
-  assert.equal(lg.state().players[0].initials, 'JS');
-  assert.throws(() => lg.addPlayer({ name: 'jordan shilts' }), /already on the roster/);
+  assert.equal(lg.state().players[0].initials, 'MP');
+  assert.throws(() => lg.addPlayer({ name: 'morgan parker' }), /already on the roster/);
   assert.throws(() => lg.addPlayer({ name: '   ' }), /needs a name/);
   assert.equal(lg.addPlayer({ name: 'Pro', handicap: '+2' }).handicap, -2);
   assert.equal(cleanHandicap(99), 54);

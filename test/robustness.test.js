@@ -71,3 +71,26 @@ test('parseOsm throws when hole lines exist but none are playable', () => {
   ] };
   assert.throws(() => parseOsm(osm, 'Test', null), /playable/i);
 });
+
+// A monitor that sends back and side spin but no SpinAxis: the axis is worked out from
+// them. GSPro's Open Connect has the two on the same side (its own example pairs
+// SpinAxis -13.2 with SideSpin -800; OpenFlight sends SideSpin = TotalSpin x sin(axis)),
+// and positive is a fade for a right-hander (lib/physics.js), so side spin to the right
+// must curve the ball right, and match the axis the club card shows (lib/club-delivery.js).
+test('with no SpinAxis, side spin to the right is a positive axis: the ball curves right', () => {
+  const { launchFromBall } = require('../lib/game');
+  const { clubDelivery } = require('../lib/club-delivery');
+  const { simulateShot } = require('../lib/physics');
+  const fade = { Speed: 150, VLA: 12, HLA: 0, BackSpin: 2500, SideSpin: 800 };
+  const draw = { ...fade, SideSpin: -800 };
+  const f = launchFromBall(fade), d = launchFromBall(draw);
+  assert.ok(Math.abs(f.spinAxis - 17.74) < 0.01, `fade axis ${f.spinAxis}`);
+  assert.ok(Math.abs(d.spinAxis + 17.74) < 0.01, `draw axis ${d.spinAxis}`);
+  assert.equal(clubDelivery(null, fade, 'DR').spinAxis, Math.round(f.spinAxis * 10) / 10, 'the club card and the flight agree');
+  assert.equal(clubDelivery(null, draw, 'DR').spinAxis, Math.round(d.spinAxis * 10) / 10);
+  const flat = () => 'fairway';
+  assert.ok(simulateShot(f, { x: 0, y: 0 }, 0, flat).offlineYd > 5, 'a fade finishes right of the line');
+  assert.ok(simulateShot(d, { x: 0, y: 0 }, 0, flat).offlineYd < -5, 'a draw finishes left of it');
+  // a SpinAxis the monitor sends is used as it is
+  assert.equal(launchFromBall({ ...fade, SpinAxis: -4 }).spinAxis, -4);
+});
