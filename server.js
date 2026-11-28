@@ -32,9 +32,10 @@ const { Game, CLUB_FULL } = require('./lib/game');
 const { clubDelivery } = require('./lib/club-delivery');
 const { PRESETS, conditionsState, loadConditionsFile, saveConditionsFile } = require('./lib/conditions');
 const { normalizeSettings, loadSettingsFile, saveSettingsFile } = require('./lib/settings');
-const { createBag } = require('./lib/bag');
+const { createPlayerBags } = require('./lib/bag');
 const { createSavedShots } = require('./lib/saved-shots');
-const { createLeagues, LeagueError, initials } = require('./lib/leagues');
+const { createLeagues, LeagueError } = require('./lib/leagues');
+const { createPlayerSync } = require('./lib/player-sync');
 const { PredictError, predictCarries, predictShot } = require('./lib/predict');
 const { serveHdAsset, publicHdMetadata, pickDescriptor } = require('./lib/hd-http');
 const { makeNonce, verifyReadinessAck } = require('./lib/hd-readiness');
@@ -82,22 +83,17 @@ const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
   const saved = loadSettingsFile(SETTINGS_FILE);
   if (saved) game.settings = saved;
 }
-// The player's bag: per-club launch history from the launch monitor (lib/bag.js),
-// which the lineup predicts with (lib/predict.js reads game.bag).
-const bag = createBag({ dataDir: DATA_DIR });
-game.bag = bag;
-// The player's saved shots (lib/saved-shots.js), and the last shot played: the one a
-// save applies to, with where it was hit from.
+// The saved shots (lib/saved-shots.js: one list for everyone), and the last shot played:
+// the one a save applies to, with where it was hit from.
 const saved = createSavedShots({ dataDir: DATA_DIR });
 let shotSeq = 0;
 let lastShot = null;
 // Players and leagues (lib/leagues.js). The active player is who the round belongs to.
 const leagues = createLeagues({ dataDir: DATA_DIR });
-function setGamePlayer() {
-  const p = leagues.activePlayer;
-  game.player = p ? { id: p.id, name: p.name, initials: initials(p.name), handicap: p.handicap } : null;
-}
-setGamePlayer();
+// The players' bags: per-club launch history from the launch monitor (lib/bag.js), one
+// bag each. game.bag is the active player's (set below, once the launch monitor link
+// exists): the one shots go into and the lineup predicts with (lib/predict.js).
+const bags = createPlayerBags({ dataDir: DATA_DIR, ownerId: () => leagues.ownerId });
 const sseClients = new Set();
 // HD bundle runtime state, kept OUTSIDE the serializable course object so absolute
 // paths + Float32 heights never leak through course JSON. An ARRAY — one descriptor
@@ -126,6 +122,12 @@ function broadcast(event, data) {
 
 // ---------- Open Connect (launch monitor) ----------
 const oc = new OpenConnectServer(OC_PORT);
+// Who is playing, the same here, in the roster and on the launch monitor
+// (lib/player-sync.js): the game's player and bag follow the roster's active player,
+// and the monitor is told the name unless the change came from it.
+const players = createPlayerSync({ leagues, game, oc, bags, broadcast });
+function setGamePlayer() { players.apply(); }
+setGamePlayer();
 oc.on('listening', (p) => console.log(`[OC] Open Connect listening on TCP ${p} — point GSPconnect/Uneekor VIEW at this PC`));
 oc.on('connected', (addr) => {
   lmStatus.connected = true;
@@ -146,6 +148,7 @@ oc.on('club', (name) => {
   console.log(`[OC] club picked on the launch monitor: ${selected}`);
   broadcast('state', game.state());
 });
+oc.on('player', (name, sock, before) => players.fromMonitor(name, sock, before));
 oc.on('duplicate', (d) => console.log(`[OC] shot #${d.shotNumber} sent again after a dropped link; already played`));
 oc.on('shot', (shot) => {
   if (SPEED_SCALE !== 1 && typeof shot.ball.Speed === 'number') shot.ball.Speed *= SPEED_SCALE;
@@ -225,9 +228,10 @@ function shotOrigin() {
   return { course: game.course.name, hole: game.hole ? (game.hole.ref ?? game.holeIndex + 1) : null, lie: game.lie };
 }
 
-// Every full launch-monitor shot goes into the player's bag (not putts, not mishits;
-// /api/test-shot never comes through here).
+// Every full launch-monitor shot goes into the active player's bag (not putts, not
+// mishits; /api/test-shot never comes through here).
 function recordBagShot(shot, result, from) {
+  const bag = game.bag;
   const r = bag.recordShot({
     ball: shot.ball,
     clubName: shot.clubName,
@@ -235,7 +239,7 @@ function recordBagShot(shot, result, from) {
     isPutt: Boolean(result && result.sim && result.sim.isPutt),
     meta: { ...from, at: Date.now() },
   });
-  if (r.recorded) broadcast('bag', { club: r.club, n: r.n, total: bag.total });
+  if (r.recorded) broadcast('bag', { club: r.club, n: r.n, total: bag.total, player: game.player ? game.player.id : null });
   else if (r.reason !== 'putt') console.log(`[bag] shot not recorded: ${r.reason}${r.club ? ` (${r.club})` : ''}`);
 }
 
@@ -453,7 +457,9 @@ const server = http.createServer(async (req, res) => {
       }));
     }
     if (p === '/api/carries' && req.method !== 'POST') return predictRoute(res, () => predictCarries(game));
-    if (p === '/api/bag' && req.method !== 'POST') return json(res, bag.summary());
+    if (p === '/api/bag' && req.method !== 'POST') {
+      return json(res, { ...game.bag.summary(), player: game.player ? { id: game.player.id, name: game.player.name } : null });
+    }
     // Saved shots: the list (newest first), and one with its trajectory to replay
     if (p === '/api/saved-shots' && req.method !== 'POST') {
       return json(res, { shots: saved.list(), lastShotId: lastShot ? lastShot.context.shotId : null });
@@ -576,8 +582,9 @@ const server = http.createServer(async (req, res) => {
         return json(res, { ok: true, conditions });
       }
       if (p === '/api/bag/reset') {
+        const bag = game.bag;   // the active player's
         await bag.reset();
-        broadcast('bag', { reset: true, total: bag.total });
+        broadcast('bag', { reset: true, total: bag.total, player: game.player ? game.player.id : null });
         return json(res, { ok: true, bag: bag.summary() });
       }
       // {shotId}: save the shot just played (refused once another has been hit since)
@@ -614,7 +621,14 @@ const server = http.createServer(async (req, res) => {
         return json(res, { ok: true });
       }
       // ---- players and leagues (lib/leagues.js) ----
-      if (p === '/api/players') return leagueRoute(res, () => ({ player: leagues.addPlayer(body) }));
+      if (p === '/api/players') {
+        return leagueRoute(res, () => {
+          const player = leagues.addPlayer(body);
+          setGamePlayer();   // the first player on a roster is the one playing
+          broadcast('state', game.state());
+          return { player };
+        });
+      }
       if (p === '/api/players/update') {
         return leagueRoute(res, () => {
           const player = leagues.updatePlayer(String(body.id || ''), body);

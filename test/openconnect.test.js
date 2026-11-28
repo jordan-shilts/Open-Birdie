@@ -115,7 +115,7 @@ test('resend check: same number with different data, unnumbered shots, and old s
   assert.equal(oc._isResend({ DeviceID: 'x', ShotNumber: 2, BallData: ball }, 40 + 61000), false);
 });
 
-test("the launch monitor's club changes are followed; its first club on a link is only remembered", async (t) => {
+test("the launch monitor's club is followed, from the first one it names on a link; nothing is sent back", async (t) => {
   const oc = new OpenConnectServer(0);
   oc.start();
   await new Promise((resolve) => oc.server.once('listening', resolve));
@@ -132,7 +132,7 @@ test("the launch monitor's club changes are followed; its first club on a link i
     await new Promise((resolve) => setTimeout(resolve, 15));
   }
   const got = await replies;
-  assert.deepEqual(followed, ['I5', 'I8'], 'the first H3 may predate our greeting; repeats are not changes');
+  assert.deepEqual(followed, ['H3', 'I5', 'I8'], 'what the monitor has as the link starts stands; repeats are not changes');
   assert.equal(got.filter((r) => r.Code === 201).length, 1, 'following the monitor sends nothing back');
 });
 
@@ -154,4 +154,22 @@ test('a remembered club rides the next greeting without being sent now', async (
   t.after(() => second.destroy());
   const [greeting] = await collect(second, 1);
   assert.equal(greeting.Player.Club, 'I5');
+});
+
+// A launch monitor may take its club and player from the first 201 on a link only (the
+// greeting) or ignore them there (OpenFlight), so the greeting has to be that first
+// message, whatever the game sends as the link comes up (server.js sends the distance
+// to the pin from its 'connected' handler).
+test('the greeting is the first message on a link, ahead of anything sent as it connects', async (t) => {
+  const oc = new OpenConnectServer(0);
+  oc.setPlayer({ DistanceToTarget: 180 });
+  oc.on('connected', () => oc.setPlayer({ DistanceToTarget: 172 }));
+  oc.start();
+  await new Promise((resolve) => oc.server.once('listening', resolve));
+  t.after(() => oc.server.close());
+  const sock = net.connect(oc.server.address().port, '127.0.0.1');
+  t.after(() => sock.destroy());
+  const [first, second] = await collect(sock, 2);
+  assert.deepEqual(first.Player, { Handed: 'RH', Club: 'DR', DistanceToTarget: 180 }, 'the whole player first');
+  assert.deepEqual(second.Player, { Handed: 'RH', DistanceToTarget: 172 });
 });

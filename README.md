@@ -142,6 +142,11 @@ Every shot lands in `data/bag.json` and `data/bag-outbox.json` before anything i
 game keeps recording without a connection and sends what waited once Supabase answers. A bag
 recorded before Supabase was set up is sent on the first start.
 
+With more than one player on the roster each has a bag of their own. `data/bag.json` stays the
+bag of the first player the roster ever had; every other player gets `data/bag-<player id>.json`
+(and, with Supabase, `data/bag-outbox-<player id>.json` and rows under their player id; the
+optional `"player"` of `supabase.json` names the first player's rows).
+
 ### Optional: Google 3D surroundings
 
 With a key, the real houses, trees and lakes around the course stream in as Google

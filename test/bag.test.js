@@ -9,7 +9,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { CLUB_FULL } = require('../lib/game');
-const { Bag, FULL_CLUBS, createBag, createFileStore, modelFor } = require('../lib/bag');
+const { Bag, FULL_CLUBS, bagFileName, createBag, createFileStore, createPlayerBags, modelFor } = require('../lib/bag');
+const { createLeagues } = require('../lib/leagues');
 
 const launch = (speedMph, extra = {}) => ({ speedMph, vla: 19, hla: 0, totalSpin: 7000, spinAxis: 0, ...extra });
 const tmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'birdie-bag-'));
@@ -186,4 +187,72 @@ test('createFileStore can be used on its own', async () => {
   assert.deepEqual((await store.load()).map((s) => s.speedMph), [102, 103]);
   await store.append('PT', launch(8));   // not a full club: ignored
   assert.equal((await store.load()).length, 2);
+});
+
+// Two players, two bags (createPlayerBags). bag.json, the one file there was before the
+// game knew players, is the owner's: the first player the roster ever had.
+test('each player has a bag of their own; bag.json stays the first player\'s, untouched by the others', async () => {
+  const dir = tmpDir();
+  const file = (name) => path.join(dir, name);
+  // the history from before there was a roster
+  const before = createBag({ dataDir: dir, log: quiet });
+  for (let k = 0; k < 4; k++) before.record('I7', launch(110 + k), { at: 1700000000000 + k });
+  await before.flush();
+  const original = fs.readFileSync(file('bag.json'));
+
+  const leagues = createLeagues({ dataDir: dir, log: quiet });
+  const bags = createPlayerBags({ dataDir: dir, ownerId: () => leagues.ownerId, log: quiet });
+  const nobody = bags.bagOf(null);
+  await nobody.ready;
+  assert.equal(nobody.total, 4, 'no roster: bag.json, as before');
+  assert.equal(bags.fileOf(null), 'bag.json');
+
+  const morgan = leagues.addPlayer({ name: 'Morgan' });
+  const taylor = leagues.addPlayer({ name: 'Taylor' });
+  assert.equal(leagues.ownerId, morgan.id);
+  assert.equal(bags.bagOf(morgan.id), nobody, 'the first player takes over the bag there was: same bag, same file');
+  assert.equal(bags.fileOf(morgan.id), 'bag.json');
+  assert.deepEqual(fs.readFileSync(file('bag.json')), original, 'not rewritten, not renamed');
+
+  const hers = bags.bagOf(taylor.id);
+  await hers.ready;
+  assert.notEqual(hers, nobody);
+  assert.equal(bags.bagOf(taylor.id), hers, 'one bag per player, however often it is asked for');
+  assert.equal(bags.fileOf(taylor.id), `bag-${taylor.id}.json`);
+  assert.equal(hers.total, 0);
+  assert.equal(hers.model('I7').source, 'typical', 'none of Morgan\'s shots in her numbers');
+  for (let k = 0; k < 3; k++) hers.record('I7', launch(80 + k), { at: 1700000001000 + k });
+  await hers.flush();
+  assert.deepEqual(fs.readFileSync(file('bag.json')), original, 'her shots never reach bag.json');
+  assert.deepEqual(JSON.parse(fs.readFileSync(file(`bag-${taylor.id}.json`), 'utf8')).shots.map((x) => x.speedMph), [80, 81, 82]);
+  assert.equal(hers.model('I7').launch.speedMph, 81);
+  assert.equal(nobody.model('I7').launch.speedMph, 111.5);
+
+  await hers.reset();   // a reset is that player's alone
+  assert.equal(hers.total, 0);
+  assert.deepEqual(fs.readFileSync(file('bag.json')), original);
+
+  // after a restart: the same bags
+  const leagues2 = createLeagues({ dataDir: dir, log: quiet });
+  const bags2 = createPlayerBags({ dataDir: dir, ownerId: () => leagues2.ownerId, log: quiet });
+  assert.equal(bags2.fileOf(morgan.id), 'bag.json');
+  assert.equal(bags2.fileOf(taylor.id), `bag-${taylor.id}.json`);
+  await bags2.bagOf(morgan.id).ready;
+  assert.equal(bags2.bagOf(morgan.id).total, 4);
+
+  // the owner leaves the roster: nobody else inherits their history
+  leagues2.removePlayer(morgan.id);
+  assert.equal(bags2.fileOf(taylor.id), `bag-${taylor.id}.json`);
+  assert.equal(leagues2.activePlayer.id, taylor.id);
+  assert.deepEqual(fs.readFileSync(file('bag.json')), original, 'and it is still on disk');
+});
+
+test('bag file names: plain player ids as they are, anything else hashed, never a path or another bag\'s file', () => {
+  assert.equal(bagFileName(), 'bag.json');
+  assert.equal(bagFileName(null), 'bag.json');
+  assert.equal(bagFileName('p_mb1x2k3abcd'), 'bag-p_mb1x2k3abcd.json');
+  for (const odd of ['../../etc/passwd', 'a/b', 'a.b', '', 'outbox', 'outbox-p_1', 'x'.repeat(65), 'Zoë']) {
+    assert.match(bagFileName(odd), /^bag-[0-9a-f]{32}\.json$/, odd);
+  }
+  assert.notEqual(bagFileName('a/b'), bagFileName('a.b'));
 });

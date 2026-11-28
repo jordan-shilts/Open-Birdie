@@ -160,3 +160,42 @@ test('standings carry each player\'s movement since last week and their form wee
   assert.deepEqual(by.Ana.form, [{ week: 1, rank: 1, tied: false }, null]);
   assert.deepEqual(by.Cy.form, [null, { week: 2, rank: 1, tied: false }]);
 });
+
+// The owner: whose bag DATA_DIR/bag.json is (lib/bag.js createPlayerBags).
+test('the owner is the first player on an empty roster, kept in leagues.json, and never passes to someone already there', () => {
+  const dir = tmpDir();
+  const file = path.join(dir, 'leagues.json');
+  const lg = createLeagues({ dataDir: dir, log: quiet });
+  assert.equal(lg.ownerId, null);
+  const morgan = lg.addPlayer({ name: 'Morgan' });
+  const taylor = lg.addPlayer({ name: 'Taylor' });
+  assert.equal(lg.ownerId, morgan.id);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).ownerId, morgan.id);
+  lg.setActivePlayer(taylor.id);
+  assert.equal(createLeagues({ dataDir: dir, log: quiet }).ownerId, morgan.id, 'not whoever is active');
+
+  lg.removePlayer(morgan.id);
+  assert.equal(lg.ownerId, morgan.id, 'still his: Taylor does not inherit it');
+  assert.equal(createLeagues({ dataDir: dir, log: quiet }).ownerId, morgan.id);
+  lg.removePlayer(taylor.id);
+  const sam = lg.addPlayer({ name: 'Sam' });
+  assert.equal(lg.ownerId, sam.id, 'an empty roster starts over');
+
+  // a roster kept by the build before owners: its first player, written on the next change
+  const old = { version: 1, players: [{ id: 'p_old1', name: 'Morgan', handicap: 0 }, { id: 'p_old2', name: 'Taylor', handicap: 0 }], activePlayerId: 'p_old2', leagues: [] };
+  fs.writeFileSync(file, JSON.stringify(old));
+  const upgraded = createLeagues({ dataDir: dir, log: quiet });
+  assert.equal(upgraded.ownerId, 'p_old1');
+  assert.equal(upgraded.activePlayer.id, 'p_old2');
+  upgraded.updatePlayer('p_old2', { handicap: 20 });
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).ownerId, 'p_old1');
+});
+
+test('playerNamed finds a roster player whatever the case and spacing', () => {
+  const lg = createLeagues({ dataDir: tmpDir(), log: quiet });
+  const p = lg.addPlayer({ name: 'Taylor Parker' });
+  assert.equal(lg.playerNamed('  taylor   PARKER ').id, p.id);
+  assert.equal(lg.playerNamed('Taylor'), null);
+  assert.equal(lg.playerNamed(''), null);
+  assert.equal(lg.playerNamed(null), null);
+});

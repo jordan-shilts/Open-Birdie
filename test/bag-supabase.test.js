@@ -9,7 +9,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { Bag, createFileStore, createStore } = require('../lib/bag');
+const { Bag, createFileStore, createPlayerBags, createStore } = require('../lib/bag');
 const { createSupabaseStore, isSecretKey, readSupabaseConfig, rowId } = require('../lib/bag-supabase');
 
 const PROJECT = 'https://abcdefghijklmnop.supabase.co';
@@ -329,5 +329,51 @@ test('supabase.json: the store is chosen only for a usable file with the publish
   write(`{"url": "${PROJECT}", "key": ${KEY}}`);   // the key unquoted: not JSON
   assert.equal(readSupabaseConfig(file, log), null);
   assert.ok(lines.at(-1).includes('not valid JSON'));
+  assertKeyNeverLogged(lines);
+});
+
+// One bag per player (lib/bag.js createPlayerBags): the owner keeps the player of
+// supabase.json with bag.json and bag-outbox.json; every other player's rows carry
+// their roster id, with a copy and an outbox of their own.
+test('with Supabase each player\'s shots are rows under their own player, kept apart on disk too', async () => {
+  const dir = tmpDir();
+  fs.writeFileSync(path.join(dir, 'supabase.json'), JSON.stringify({ url: PROJECT, key: KEY, player: 'morgan' }));
+  const sb = fakeSupabase();
+  const { log, lines } = recorder();
+  const bags = createPlayerBags({ dataDir: dir, ownerId: () => 'p_owner', log, fetchImpl: sb.fetch });
+  const his = bags.bagOf('p_owner'), hers = bags.bagOf('p_taylor1');
+  try {
+    assert.equal(bags.bagOf(null), his, 'nobody named: the same bag as the owner\'s');
+    assert.equal(his.store.kind, 'supabase');
+    assert.equal(his.store.player, 'morgan', 'the owner: the player supabase.json names, as before');
+    assert.equal(hers.store.player, 'p_taylor1');
+    await Promise.all([his.ready, hers.ready]);
+    his.record('I7', launch(111), { at: T0 });
+    his.record('I7', launch(112), { at: T0 + 1 });
+    hers.record('I7', launch(80), { at: T0 + 2 });
+    await Promise.all([his.flush(), hers.flush()]);
+    await Promise.all([his.store.sync(), hers.store.sync()]);
+    const rows = [...sb.tables.shots.values()].map((r) => `${r.player} ${r.speed_mph}`).sort();
+    assert.deepEqual(rows, ['morgan 111', 'morgan 112', 'p_taylor1 80']);
+    assert.deepEqual(readJson(path.join(dir, 'bag.json')).shots.map((x) => x.speedMph), [111, 112]);
+    assert.deepEqual(readJson(path.join(dir, 'bag-p_taylor1.json')).shots.map((x) => x.speedMph), [80]);
+    assert.deepEqual(readJson(path.join(dir, 'bag-outbox.json')).rows, []);
+    assert.deepEqual(readJson(path.join(dir, 'bag-outbox-p_taylor1.json')).rows, []);
+
+    await hers.reset();   // her reset is a marker for her player only
+    await hers.store.sync();
+    assert.deepEqual([...sb.tables.bag_resets.values()].map((r) => r.player), ['p_taylor1']);
+
+    // a restart reads each bag back from its own rows
+    const again = createPlayerBags({ dataDir: dir, ownerId: () => 'p_owner', log, fetchImpl: sb.fetch });
+    await Promise.all([again.bagOf('p_owner').ready, again.bagOf('p_taylor1').ready]);
+    assert.equal(again.bagOf('p_owner').total, 2);
+    assert.equal(again.bagOf('p_taylor1').total, 0);
+    again.bagOf('p_owner').store.close();
+    again.bagOf('p_taylor1').store.close();
+  } finally {
+    his.store.close();
+    hers.store.close();
+  }
   assertKeyNeverLogged(lines);
 });

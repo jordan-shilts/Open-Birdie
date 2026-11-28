@@ -395,6 +395,8 @@ es.addEventListener('course-progress', (e) => {
   el.classList.remove('hidden');
 });
 es.addEventListener('leagues', (e) => leaguesUI.setData(JSON.parse(e.data)));
+// another player is up: every club's numbers are now from their bag
+es.addEventListener('bag', (e) => { if (JSON.parse(e.data).switched) lineup.refreshCarries(); });
 es.addEventListener('league-card', (e) => leaguesUI.cardPosted(JSON.parse(e.data)));
 es.addEventListener('lm', (e) => {
   const lm = JSON.parse(e.data);

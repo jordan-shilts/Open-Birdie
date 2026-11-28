@@ -5,12 +5,28 @@ All notable changes to Open-Birdie are documented here.
 ## [Unreleased]
 
 ### Added
+- **Two players, each with their own bag, named the same here and on the launch monitor** — the launch monitor
+  (OpenFlight) names its player in each heartbeat and shot (`PlayerName`, beside `ClubName`). The first name on a
+  link and every change after it is the player here too: the roster player of that name (any case) becomes the
+  active player, added first if the roster has nobody of that name, and nothing is sent back
+  (`lib/openconnect.js` `player` event, `lib/player-sync.js`). The other way, the active player's name is
+  `Player.Name` of the greeting and is sent once, on its own (`{"Handed", "Name"}`), when the active player
+  changes here: the roster screen, `/api/players/active`, a league round starting. Distance updates never carry
+  it. A league round keeps its player: a monitor that names someone else mid-round is sent the round's player
+  once, and the round goes on. Neither side answers the other's change, so the two cannot go back and forth.
+  **Each player's shots go into their own bag** (`lib/bag.js` `createPlayerBags`): predictions, `/api/bag` and
+  Menu → reset follow the active player. `data/bag.json` is the bag of the roster's owner (`ownerId` in
+  `leagues.json`: the first player added to an empty roster; on a roster from before, its first player) and of a
+  game with no player; everyone else gets `data/bag-<player id>.json`. With Supabase their rows carry their
+  player id, with `bag-outbox-<player id>.json` beside it. Saved shots stay one list for everyone.
+  `node test/players.e2e.mjs` plays an evening of it against a real server and a socket for a monitor.
 - **The club follows the launch monitor** — a club picked on the launch monitor (OpenFlight's screen or phone)
   is now picked here too, so both always show the club being hit. OpenFlight names its club in each heartbeat
-  and shot (`ClubName`, a GSPro code such as `I5`); when that name changes, Open-Birdie selects the club
-  without sending anything back (`lib/openconnect.js` `club` event, `rememberClub`). The first name on a
-  link is only remembered, so the club picked here and sent in the greeting still wins at connect. Picking
-  a club here still reaches the monitor as before.
+  and shot (`ClubName`, a GSPro code such as `I5`); the first club it names on a link, and every change after,
+  is selected here without sending anything back (`lib/openconnect.js` `club` event, `rememberClub`). The club
+  is picked on the monitor, so when a link starts the monitor's stands: a game just started no longer greets it
+  back to Driver (OpenFlight ignores `Club` and `Name` in the greeting, which is now always the first message
+  on a link, ahead of the distance to the pin). Picking a club here still reaches the monitor as before.
 - **Every sky kept for offline play** — once the game is online, it downloads Morning, Golden hour, Overcast
   and Sea fog in the background (15 s after startup, one at a time, about 62 MB once) and keeps them in
   `data/sky-cache`, so all five skies work with no internet, not only the ones picked before
@@ -365,6 +381,11 @@ All notable changes to Open-Birdie are documented here.
   `public/leagues-ui.js`, `/api/players*`, `/api/leagues*`).
 
 ### Fixed
+- **Side spin with no spin axis curved the wrong way** — a monitor that sends `BackSpin` and `SideSpin` but no
+  `SpinAxis` had its axis worked out with the sign flipped (`lib/game.js` `launchFromBall`), so a fade flew as a
+  draw, against the club card, which read the same two fields the right way. Open Connect has side spin and spin
+  axis on the same side (positive: right, a fade for a right-hander). OpenFlight and the Uneekor bridge always
+  send `SpinAxis` and were never affected.
 - **A black course on a GPU that does not saturate half-floats** — the bundled sky photo's sun disc is brighter
   (up to 75,559 in 17 texels) than a half-float can hold (65,504), and the renderer prefilters the sky into
   half-float targets. A GPU that stores such a value as infinity instead of clamping it turns the blurred sky
