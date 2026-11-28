@@ -41,8 +41,10 @@ const { serveHdAsset, publicHdMetadata, pickDescriptor } = require('./lib/hd-htt
 const { makeNonce, verifyReadinessAck } = require('./lib/hd-readiness');
 const { googleTilesConfig } = require('./lib/google-tiles-config');
 const { createSkyCache, webSkyFiles } = require('./lib/sky-cache');
+const { placeName } = require('./lib/place');
 
 const HTTP_PORT = +(process.env.BIRDIE_PORT || 8222);
+const PLACE = placeName();   // BIRDIE_PLACE, else "Mac" / "PC" / the host name (lib/place.js)
 const OC_PORT = +(process.env.BIRDIE_OC_PORT || 921);
 // Bind the HTTP API to localhost by default — its mutating endpoints (reset,
 // load-course, test-shot) are unauthenticated, so don't expose them to the LAN
@@ -113,7 +115,8 @@ const STANDALONE = require.main === module;   // false when main.js (the desktop
 let readyTimer = null;
 const isLoopbackAddr = (a) => a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1';
 
-let lmStatus = { connected: false, ready: false };
+// place: the computer this game runs on ("Mac", "Pi"), for the page and the monitor
+let lmStatus = { connected: false, ready: false, place: PLACE };
 
 function broadcast(event, data) {
   const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -122,6 +125,7 @@ function broadcast(event, data) {
 
 // ---------- Open Connect (launch monitor) ----------
 const oc = new OpenConnectServer(OC_PORT);
+oc.place = PLACE;
 // Who is playing, the same here, in the roster and on the launch monitor
 // (lib/player-sync.js): the game's player and bag follow the roster's active player,
 // and the monitor is told the name unless the change came from it.

@@ -139,6 +139,8 @@ kbd {
   background: var(--panel); border: 1px solid var(--line); box-shadow: var(--shadow);
   font-size: 10.5px; font-weight: 800; letter-spacing: 0.12em; text-transform: uppercase; color: var(--dim); white-space: nowrap;
 }
+/* which computer the game runs on (Mac, Pi): always readable, set apart by a hairline */
+#lm-place { color: var(--text); padding-right: 10px; border-right: 1px solid var(--line); font-weight: 800; }
 #lm-status .dot { width: 8px; height: 8px; border-radius: 50%; background: rgba(255, 255, 255, 0.3); }
 #lm-status.connected { color: var(--text); }
 #lm-status.connected .dot { background: var(--good); box-shadow: 0 0 10px var(--good); }

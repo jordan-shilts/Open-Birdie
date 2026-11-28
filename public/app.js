@@ -402,6 +402,15 @@ es.addEventListener('lm', (e) => {
   const lm = JSON.parse(e.data);
   $('lm-status').classList.toggle('connected', lm.connected);
   $('lm-text').textContent = lm.connected ? 'Monitor connected' : 'Monitor offline';
+  // which computer this game is running on (the Mac, the launch monitor's Pi): it looks
+  // the same from the mat, so say it here and in the browser tab
+  const place = typeof lm.place === 'string' ? lm.place : '';
+  $('lm-place').textContent = place;
+  $('lm-place').hidden = !place;
+  $('lm-status').title = place
+    ? `This game is running on: ${place}. Launch monitor ${lm.connected ? 'connected' : 'offline'} (Open Connect)`
+    : 'Launch monitor connection (Open Connect)';
+  document.title = place ? `Open-Birdie \u00b7 ${place}` : 'Open-Birdie';
 });
 let lineupBack = null;   // after a shot lands: back to lining up the next one
 let lastShot = null;     // { shot, plan, savedId, mulled }: the round's latest shot (Save, mulligan)
