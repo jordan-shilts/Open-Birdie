@@ -162,7 +162,7 @@ async function main() {
   Object.assign(env, {
     BIRDIE_PORT: String(HTTP_PORT), BIRDIE_OC_PORT: String(OC_PORT), BIRDIE_HOST: '127.0.0.1',
     BIRDIE_DATA_DIR: dataDir, BIRDIE_ART_DIR: path.join(dataDir, 'no-art'),
-    BIRDIE_NO_WATCH: '1', BIRDIE_ENRICH: '0',
+    BIRDIE_NO_WATCH: '1', BIRDIE_ENRICH: '0', BIRDIE_PLACE: 'E2E',
   });
   const server = childProcess.spawn(process.execPath, ['server.js'], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = '';
@@ -188,9 +188,9 @@ async function main() {
     const m = await connectMonitor();
     sockets.push(m.sock);
     const greeting0 = m.greeting;
-    assert.deepEqual(greeting0, { Code: 201, Message: GREETING, Player: { Handed: 'RH', Club: 'DR', DistanceToTarget: 547 }, Simulator: 'Open-Birdie' },
+    assert.deepEqual(greeting0, { Code: 201, Message: GREETING, Player: { Handed: 'RH', Club: 'DR', DistanceToTarget: 547 }, Simulator: 'Open-Birdie', Place: 'E2E' },
       'nobody on the roster: the greeting names no player');
-    assert.deepEqual(m.updates(), [{ Code: 201, Message: GREETING, Player: { Handed: 'RH', DistanceToTarget: 547 }, Simulator: 'Open-Birdie' }],
+    assert.deepEqual(m.updates(), [{ Code: 201, Message: GREETING, Player: { Handed: 'RH', DistanceToTarget: 547 }, Simulator: 'Open-Birdie', Place: 'E2E' }],
       'after it: the distance for the new link, and nothing else');
     assert.equal((await get('/api/state')).selectedClub, null);
     step(`greeting with nobody on the roster (first message on the link): ${JSON.stringify(greeting0)}`);
@@ -198,7 +198,7 @@ async function main() {
     // ---- the monitor's club and player as the link starts are the game's
     m.player = 'Morgan';
     const beforeFirst = m.updates().length;
-    assert.deepEqual(await m.heartbeat(), { Code: 200, Message: 'Heartbeat OK', Simulator: 'Open-Birdie' });
+    assert.deepEqual(await m.heartbeat(), { Code: 200, Message: 'Heartbeat OK', Simulator: 'Open-Birdie', Place: 'E2E' });
     assert.equal(await playerOf(), 'Morgan');
     assert.equal((await get('/api/state')).selectedClub, 'I7', 'the first ClubName on the link is the club here');
     let roster = await get('/api/leagues');
@@ -251,7 +251,7 @@ async function main() {
     await m.heartbeat('Taylor');   // a heartbeat that left before the monitor read the message
     assert.equal(await playerOf(), 'Morgan', 'the old name again is not a change');
     const change = m.updates().slice(beforeApi);
-    assert.deepEqual(change, [{ Code: 201, Message: GREETING, Player: { Handed: 'RH', Name: 'Morgan' }, Simulator: 'Open-Birdie' }],
+    assert.deepEqual(change, [{ Code: 201, Message: GREETING, Player: { Handed: 'RH', Name: 'Morgan' }, Simulator: 'Open-Birdie', Place: 'E2E' }],
       'the name, once, on its own');
     step(`POST /api/players/active (Morgan), the player change: ${JSON.stringify(change[0])}`);
     m.follow();
@@ -293,7 +293,7 @@ async function main() {
     await m.heartbeat();
     assert.equal(await playerOf(), 'Morgan', 'the round keeps its player');
     const reminder = m.updates().at(-1);
-    assert.deepEqual(reminder, { Code: 201, Message: GREETING, Player: { Handed: 'RH', Name: 'Morgan' }, Simulator: 'Open-Birdie' });
+    assert.deepEqual(reminder, { Code: 201, Message: GREETING, Player: { Handed: 'RH', Name: 'Morgan' }, Simulator: 'Open-Birdie', Place: 'E2E' });
     assert.deepEqual(m.names().slice(beforeLeague), ['Morgan', 'Morgan']);
     await m.heartbeat();           // it has not followed yet: no second reminder
     m.follow();
@@ -310,7 +310,7 @@ async function main() {
     const again = await connectMonitor();
     sockets.push(again.sock);
     const greeting = again.greeting;
-    assert.deepEqual(greeting, { Code: 201, Message: GREETING, Player: { Handed: 'RH', Club: 'I7', DistanceToTarget: greeting.Player.DistanceToTarget, Name: 'Morgan' }, Simulator: 'Open-Birdie' },
+    assert.deepEqual(greeting, { Code: 201, Message: GREETING, Player: { Handed: 'RH', Club: 'I7', DistanceToTarget: greeting.Player.DistanceToTarget, Name: 'Morgan' }, Simulator: 'Open-Birdie', Place: 'E2E' },
       'the greeting names the game\'s player and club, for monitors that take them');
     step(`greeting on a new link: ${JSON.stringify(greeting)}`);
     again.player = 'Taylor';       // picked on the monitor while the link was down
