@@ -8,6 +8,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { OpenConnectServer, toOpenConnectClub } = require('./lib/openconnect');
+const { pickClub } = require('./lib/club-pick');
 const { searchCourses, loadCourse, listCached, loadCached, lakesInPlay } = require('./lib/course');
 const {
   cloudConfigFromEnv,
@@ -142,12 +143,22 @@ oc.on('connected', (addr) => {
 oc.on('disconnected', () => {
   lmStatus.connected = oc.clientCount > 0;
   broadcast('lm', lmStatus);
+  if (game.clubOnMonitor !== oc.monitorPicksClub) {   // the monitor that picked clubs left
+    game.clubOnMonitor = oc.monitorPicksClub;
+    broadcast('state', game.state());
+  }
 });
 oc.on('status', (s) => { lmStatus.ready = s.ready; broadcast('lm', lmStatus); });
 oc.on('club', (name) => {
+  // the monitor picks the club from now on: the UI's auto club stands down (lib/club-pick.js)
+  const leads = !game.clubOnMonitor;
+  game.clubOnMonitor = true;
   const before = game.selectedClub;
   const selected = game.setSelectedClub(name);
-  if (!selected || selected === before) return;   // a club we don't know, or no change
+  if (!selected || selected === before) {   // a club we don't know, or no change
+    if (leads) broadcast('state', game.state());
+    return;
+  }
   oc.rememberClub(toOpenConnectClub(selected));
   console.log(`[OC] club picked on the launch monitor: ${selected}`);
   broadcast('state', game.state());
@@ -565,11 +576,12 @@ const server = http.createServer(async (req, res) => {
         console.log(`[perf] ${String(body.gpu || 'unknown GPU').slice(0, 80)}, ${body.level}: ${frames}; most: ${top} (perf-reports/${file})`);
         return json(res, { ok: true, file: `perf-reports/${file}` });
       }
+      // {club, by: 'player'} for a club picked by hand; without `by` it is the game's own
+      // pick, which changes nothing while a launch monitor picks the club (lib/club-pick.js)
       if (p === '/api/club') {
-        oc.setPlayer({ Club: toOpenConnectClub(body.club) });
-        const selectedClub = game.setSelectedClub(body.club);
+        const picked = pickClub({ game, oc }, body);
         broadcast('state', game.state());
-        return json(res, { ok: true, selectedClub });
+        return json(res, picked);
       }
       // {preset: 'windy'} (optionally with fields on top) or a partial conditions object
       if (p === '/api/conditions') {

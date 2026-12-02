@@ -148,7 +148,7 @@ test('green speed: a putt rolls in proportion to the Stimpmeter, the fairway doe
 
 test('the game plays every shot in its conditions and shows them in its state', () => {
   const g = new Game();
-  assert.deepEqual(g.state(), { loaded: false, conditions: { ...C.DEFAULTS, presetId: 'calm', airDensity: 1.225 }, selectedClub: null });
+  assert.deepEqual(g.state(), { loaded: false, conditions: { ...C.DEFAULTS, presetId: 'calm', airDensity: 1.225 }, selectedClub: null, clubOnMonitor: false });
   g.setCourse(course());
   assert.equal(g.state().conditions.presetId, 'calm');
   const ball = { Speed: 150, VLA: 12, HLA: 0, TotalSpin: 2600, SpinAxis: 0 };

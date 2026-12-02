@@ -178,14 +178,17 @@ export class Lineup {
     this.club = key;
     if (manual) this.manualClub = true;
     this._renderDock();
-    if (tell && (changed || this.state?.selectedClub !== key)) this._tellClub(key);
+    if (tell && (changed || this.state?.selectedClub !== key)) this._tellClub(key, { byPlayer: manual });
     if (changed) this.onClubChange?.(key);
     this.predict();
   }
 
-  // the server keeps the club in hand: each shot, and the bag, is put down to it
-  _tellClub(key) {
-    fetch('/api/club', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ club: key }) }).catch(() => {});
+  // the server keeps the club in hand: each shot, and the bag, is put down to it. A pick
+  // the player made by hand says so ({by: 'player'}); the game's own picks change nothing
+  // while a launch monitor picks the club (lib/club-pick.js).
+  _tellClub(key, { byPlayer = false } = {}) {
+    const body = byPlayer ? { club: key, by: 'player' } : { club: key };
+    fetch('/api/club', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).catch(() => {});
   }
 
   // a shot came in with the monitor's own club: show it in hand
@@ -234,6 +237,10 @@ export class Lineup {
       this.manualClub = false;
       this._pickPending = true;
       if (s.selectedClub && byKey[s.selectedClub]) { this.club = s.selectedClub; this._renderDock(); }
+    } else if (s.clubOnMonitor && s.selectedClub && byKey[s.selectedClub] && s.selectedClub !== this.club) {
+      // the launch monitor picks the club: a change there shows in hand at once
+      this.club = s.selectedClub;
+      this._renderDock();
     }
     if (newLie || newCond) this.refreshCarries();
     else this.predict();
@@ -261,15 +268,17 @@ export class Lineup {
   async refreshCarries() {
     await this._loadCarries();
     const s = this.state;
-    // the auto pick waits for real carries; a club the player chose here stands
+    // the auto pick waits for real carries; a club the player chose here stands, and so
+    // does one a launch monitor picks (2026-12-01: auto club moved a 6-iron session,
+    // picked on OpenFlight, to driver and then 5-iron)
     if (this._pickPending && this.carries?.recommended && s) {
       this._pickPending = false;
       const pick = s.lie === 'green' ? 'PT' : this.carries.recommended;
-      if (this.autoClub && !this.manualClub && pick !== this.club) { this.selectClub(pick); return; }
+      if (this.autoClub && !this.manualClub && !s.clubOnMonitor && pick !== this.club) { this.selectClub(pick); return; }
     }
     // a session's first lie starts on the driver here but on no club at the server, which
     // then put the drive down to no club (a guess on the panel, nothing in the bag)
-    if (s?.loaded && s.selectedClub !== this.club) this._tellClub(this.club);
+    if (s?.loaded && s.selectedClub !== this.club && !s.clubOnMonitor) this._tellClub(this.club);
     this._renderDock();
     this.predict();
   }
