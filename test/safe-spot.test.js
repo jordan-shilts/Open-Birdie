@@ -57,8 +57,10 @@ test('the safe spot: green when the club gets there, else fairway, else the line
   const hole = { line: [[0, 0], [0, 350]] };
   const ball = { x: 0, y: 0 }, pin = { x: 4, y: 356 };   // a back-right pin
   const at = (restM, extra = {}) => safeSpot({ course, hole, ball, pin, restM, surfaceAt: lookup(surfaces), ...extra });
-  const green = at(330);                                   // 5 m short of the front: close enough
+  const green = at(336);                                   // on the green, past its front (335 m)
   assert.equal(green.kind, 'green');
+  assert.equal(at(335).kind, 'green', 'just reaching the front');
+  assert.equal(at(330).kind, 'line', '5 m short of the front is not the green');
   assert.ok(Math.hypot(green.x, green.y - 350) < 1, 'the middle of the green, not the pin');
   assert.equal(at(250).kind, 'fairway');
   assert.equal(at(320).kind, 'line');                      // past the fairway, short of the green
