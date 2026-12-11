@@ -124,13 +124,15 @@ test('in standard conditions the prediction is the direct simulateShot of the sa
   assert.equal(p.totalYd, r1(d.totalYd));
 });
 
-test('a real shot flies as its prediction: the same carry boost', () => {
+test('real shots are played as measured: only the prediction carries the boost', () => {
   const g = lineupGame();
   for (const club of ['DR', 'I7', 'PW']) {
     const p = predictShot(g, { club });
     const t = typical(club);
     const r = g.handleShot({ Speed: t.speedMph, VLA: t.vla, HLA: 0, TotalSpin: t.totalSpin, SpinAxis: 0 }, club);
-    assert.equal(+r.sim.carryYd.toFixed(1), p.carryYd, club);
+    const raw = direct(g, t);
+    assert.ok(Math.abs(r.sim.carryYd - raw.carryYd) < 3, `${club}: the real shot is not boosted (${r.sim.carryYd} vs ${raw.carryYd})`);
+    assert.ok(p.carryYd - r.sim.carryYd > 30 && p.carryYd - r.sim.carryYd < 50, `${club}: predicted ${p.carryYd}, played ${r.sim.carryYd.toFixed(1)}`);
     g.mulligan();
   }
 });
