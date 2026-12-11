@@ -101,6 +101,7 @@ const aimMap = new AimMap($('aim-canvas'), {
 const lineup = new Lineup({
   scene, flightView, aimMap, conditions,
   onClubChange: (key) => { const p = clubPresets[key]; if (p) setPractice(p.speedMph, p.vla, p.spin); },
+  toast: (main, sub, ms) => showToast(main, sub, ms),
 });
 window.__birdie = { scene, lineup, get state() { return state; } };
 // the gimme (lib/settings.js): the server keeps it; the state shows what it is

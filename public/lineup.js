@@ -80,8 +80,9 @@ export function withSpread(pred, spread, ball) {
 const yds = (v) => num(v, 'yd');
 
 export class Lineup {
-  constructor({ scene, flightView, aimMap, conditions, onClubChange = null }) {
+  constructor({ scene, flightView, aimMap, conditions, onClubChange = null, toast = null }) {
     this.scene = scene;
+    this.toast = toast;        // (main, sub, ms): a HUD message (the wrong-club warning)
     this.flightView = flightView;
     this.aimMap = aimMap;
     this.conditions = conditions;
@@ -241,6 +242,7 @@ export class Lineup {
       // the launch monitor picks the club: a change there shows in hand at once
       this.club = s.selectedClub;
       this._renderDock();
+      this._clubAdvice();
     }
     if (newLie || newCond) this.refreshCarries();
     else this.predict();
@@ -280,7 +282,29 @@ export class Lineup {
     // then put the drive down to no club (a guess on the panel, nothing in the bag)
     if (s?.loaded && s.selectedClub !== this.club && !s.clubOnMonitor) this._tellClub(this.club);
     this._renderDock();
+    this._clubAdvice();
     this.predict();
+  }
+
+  // The club in hand is far off this shot (2026-12-11: a 7-iron on a 633-yd par-5 tee,
+  // nothing said): say so once a lie and club, with the club that suits it. The game
+  // never changes the club itself: it is picked on the launch monitor.
+  _clubAdvice() {
+    const s = this.state, c = this.carries;
+    if (!this.toast || !s || !c || !Array.isArray(c.clubs) || s.holed || s.lie === 'green' || this.club === 'PT') return;
+    const rec = c.recommended;
+    if (!rec || rec === 'PT' || rec === this.club || !byKey[rec] || !byKey[this.club]) return;
+    const mine = c.clubs.find((x) => x.club === this.club), best = c.clubs.find((x) => x.club === rec);
+    const pinYd = c.distToPinYd;
+    if (!mine || !best || !Number.isFinite(pinYd)) return;
+    const key = `${this.lieKey}|${this.club}`;
+    if (this._adviceKey === key) return;
+    const short = best.totalYd - mine.totalYd > 25 && pinYd > mine.totalYd + 25;
+    const long = mine.totalYd - best.totalYd > 15 && mine.carryYd > pinYd + 15;
+    if (!short && !long) return;
+    this._adviceKey = key;
+    this.toast(`${byKey[this.club].name} is ${short ? 'short' : 'too much'} for this shot`,
+      `${byKey[rec].name} suits it (${Math.round(best.totalYd)} yd): change it on OpenFlight`, 7000);
   }
 
   // ---- aim ----
