@@ -779,7 +779,7 @@ export class AimMap {
     const onLayup = (e) => {
       if (!this._layupPx || !this.onPlan) return false;
       const [x, y] = local(e);
-      return Math.hypot(x - this._layupPx[0], y - this._layupPx[1]) <= 16;
+      return Math.hypot(x - this._layupPx[0], y - this._layupPx[1]) <= (e.pointerType === 'touch' ? 28 : 16);   // a fingertip is wider
     };
     // the pointer in sim metres (the view's transform turned back)
     const toSim = (e) => {
