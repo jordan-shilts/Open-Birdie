@@ -11,6 +11,7 @@ const { Game, CLUB_FULL } = require('../lib/game');
 const { physicsOptions, resolveConditions } = require('../lib/conditions');
 const { Bag } = require('../lib/bag');
 const { PredictError, cellSurfaceLookup, predictCarries, predictShot } = require('../lib/predict');
+const { clubSpeedFactor } = require('../lib/carry-boost');
 
 const rect = (x0, y0, x1, y1) => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
 const circle = (cx, cy, r, n = 24) => Array.from({ length: n }, (_, k) => [cx + r * Math.cos(2 * Math.PI * k / n), cy + r * Math.sin(2 * Math.PI * k / n)]);
@@ -54,6 +55,8 @@ function lineupGame(options = {}) {
 const typical = (club) => ({ speedMph: CLUB_FULL[club].speedMph, vla: CLUB_FULL[club].vla, hla: 0, totalSpin: CLUB_FULL[club].spin, spinAxis: 0 });
 const r1 = (v) => Math.round(v * 10) / 10 || 0;
 const r2 = (v) => Math.round(v * 100) / 100 || 0;
+// the club's carry boost (lib/carry-boost.js), as the game gives a real shot
+const boost = (g, club) => ({ speedFactor: clubSpeedFactor({ club, conditions: g.conditions }) });
 const direct = (g, launch, opts = {}) => simulateShot(launch, g.ball, g.aimDeg, g.surfaceAt, {
   terrain: g.terrain, pin: { x: g.hole.pin[0], y: g.hole.pin[1] }, trees: g.treeObstacles, ...physicsOptions(g.conditions), ...opts,
 });
@@ -89,7 +92,7 @@ test('in standard conditions the prediction is the direct simulateShot of the sa
   const g = lineupGame({ slope: 1.5, bunkers: 60 });
   for (const club of ['DR', 'I7', 'PW']) {
     const p = predictShot(g, { club });
-    const d = direct(g, typical(club));
+    const d = direct(g, typical(club), boost(g, club));
     assert.equal(p.club, club);
     assert.equal(p.source, 'typical');
     assert.deepEqual(p.launch, typical(club));
@@ -116,9 +119,20 @@ test('in standard conditions the prediction is the direct simulateShot of the sa
   // in any conditions it is the direct shot in the steady wind
   g.setConditions('gale');
   const p = predictShot(g, { club: 'I7' });
-  const d = direct(g, typical('I7'));
+  const d = direct(g, typical('I7'), boost(g, 'I7'));
   assert.equal(p.carryYd, r1(d.carryYd));
   assert.equal(p.totalYd, r1(d.totalYd));
+});
+
+test('a real shot flies as its prediction: the same carry boost', () => {
+  const g = lineupGame();
+  for (const club of ['DR', 'I7', 'PW']) {
+    const p = predictShot(g, { club });
+    const t = typical(club);
+    const r = g.handleShot({ Speed: t.speedMph, VLA: t.vla, HLA: 0, TotalSpin: t.totalSpin, SpinAxis: 0 }, club);
+    assert.equal(+r.sim.carryYd.toFixed(1), p.carryYd, club);
+    g.mulligan();
+  }
 });
 
 test('each condition alone against the standard shot, and how far the pin plays', () => {
@@ -254,7 +268,7 @@ test('inside the shortest full shot, a club is predicted as the partial swing th
   assert.ok(at20.partial.share < at45.LW.partial.share);
   assert.ok(at20.dispersion.majorYd < at45.LW.dispersion.majorYd);
   // past the lob wedge's full carry every club is swung in full, even one that flies the green
-  g.ball = { x: 0, y: PIN[1] - 95 * YD };
+  g.ball = { x: 0, y: PIN[1] - (fullLw.carryYd + 10) * YD };
   for (const club of ['LW', 'I7']) {
     const p = predictShot(g, { club });
     assert.equal(p.partial, null, club);
