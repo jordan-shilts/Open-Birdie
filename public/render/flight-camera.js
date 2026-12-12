@@ -19,7 +19,13 @@
 //  - Descent: the camera glides, low and under the flight, to a vantage beside and a
 //    little short of the landing area, so the ball drops out of the sky across the frame
 //    and the bounce and roll-out happen in view; the lens closes in on the drop.
-// Short shots (chips, putts) never move the camera or the lens.
+// Short shots (chips, putts) never move the camera or the lens...
+//
+// ...except round the green. A ball coming down onto the green, or a chip on to it, is
+// hard to place from behind it: it gets small, its roll runs away from the lens and it
+// can't be told how far it is from the cup. So the camera sets off, before the ball
+// lands, for a vantage beside where it lands and rolls, low and close (greenVantage):
+// the landing, the check or the roll-out and the cup in one frame. Putts still keep it.
 import { flightMarkers, pointAt, smoothPointAt } from './flight-profile.js';
 
 const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
@@ -59,6 +65,13 @@ export const APPROACH_SIN = Object.freeze([0.22, 0.6]);   // sine of the descent
 export const APPROACH_UP_M = 1.2;     // then it sits this much higher above the ball than FOLLOW_UP_M
 export const APPROACH_LOOK_DROP = 0.15;   // ...and looks ahead of it along the ground, this far down per metre
 
+// round the green (greenVantage)
+export const GREEN_CAM_NEAR_M = 30;   // the ball lands or comes to rest this close to the pin
+export const GREEN_CAM_LEAD_S = 1.1;  // the camera sets off for the vantage this long before touchdown...
+const GREEN_CAM_ARRIVE_S = 0.5;       // ...and is there this long after it
+const GREEN_CAM_ANGLES = [62, 40];    // deg round from straight behind the roll: beside it, then more behind
+const GREEN_CAM_LOOK_MID = 0.35;      // the look sits this far from the ball toward the middle of the roll
+
 // points: sim trajectory; startCam / startLook: the address camera and its look target
 // now (sim frame); groundAt(x,y) -> terrain height; treeTopAt(x,y) -> the height the
 // camera must stay above there (-Infinity in the open; flyover.js treeCeiling);
@@ -66,7 +79,7 @@ export const APPROACH_LOOK_DROP = 0.15;   // ...and looks ahead of it along the 
 // would sit in a tree or look through one; fovDeg: the base (unzoomed) vertical lens.
 export function flightCameraPlan(points, {
   startCam, startLook = null, groundAt = () => 0, treeTopAt = null, flightTime = null,
-  isPutt = false, isClear = () => true, fovDeg = 58, mode = 'tv',
+  isPutt = false, isClear = () => true, fovDeg = 58, mode = 'tv', pin = null,
 } = {}) {
   const p0 = points[0];
   const last = points[points.length - 1];
@@ -77,10 +90,13 @@ export function flightCameraPlan(points, {
   const start = startCam ? { ...startCam } : { x: p0.x, y: p0.y - 12, z: p0.z + 5 };
   const moves = !isPutt && carry >= 45;
   const apexH = apex ? Math.max(0, apex.z - Math.max(p0.z, land.z)) : 0;
-  if (moves && mode === 'follow') {
+  // round the green the follow camera, and a chip's camera in either mode, make for a
+  // vantage beside the landing and the roll
+  const green = isPutt ? null : greenVantage(points, { flightTime: ft, pin, groundAt, isClear });
+  if ((moves && mode === 'follow') || (green && !moves)) {
     return followCamera(points, {
-      p0, apex, land, last, carry, flightTime: ft, start, moves, apexH, mode,
-      startLook: startLook ? { ...startLook } : null, groundAt, treeTopAt,
+      p0, apex, land, last, carry, flightTime: ft, start, moves, apexH, mode: 'follow',
+      startLook: startLook ? { ...startLook } : null, groundAt, treeTopAt, green,
     });
   }
   const arc = moves ? clamp(apexH * 0.2, 1, 5) : 0;
@@ -204,7 +220,10 @@ function liftAt(plan, u) {
 // it's down); it leaves the address framing over FOLLOW_LOOK_IN_S; and it stays above the
 // ground and the tree crowns, lifted smoothly where it has to.
 function followCamera(points, plan) {
-  const { flightTime: ft, start, groundAt, treeTopAt } = plan;
+  const { flightTime: ft, start, groundAt, treeTopAt, green } = plan;
+  // round the green: from chasing (a chip: from the address camera) to the green vantage
+  const gt0 = green ? Math.max(0.1, ft - GREEN_CAM_LEAD_S) : Infinity;
+  const gt1 = green ? Math.max(gt0 + 0.6, ft + GREEN_CAM_ARRIVE_S) : Infinity;
   const end = points[points.length - 1].t;
   const B = (t) => smoothPointAt(points, t, ft);
   const n = Math.max(1, Math.ceil((end + FOLLOW_TAIL_S) / FOLLOW_DT));
@@ -258,18 +277,29 @@ function followCamera(points, plan) {
       y: lerp(a.y, b.y - flat[1] * back, approach),
       z: lerp(a.z, b.z + APPROACH_UP_M, approach) + FOLLOW_UP_M,
     };
-    goal.push({
+    const chase = plan.moves ? {
       x: lerp(air.x, b.x - flat[0] * SETTLE_BACK_M, down),
       y: lerp(air.y, b.y - flat[1] * SETTLE_BACK_M, down),
       z: lerp(air.z, b.z + SETTLE_UP_M, down),
-    });
-    downs.push(down);
+    } : start;
+    const gw = green ? smoother(gt0, gt1, t) : 0;
+    goal.push(gw > 0 ? {
+      x: lerp(chase.x, green.pos.x, gw), y: lerp(chase.y, green.pos.y, gw), z: lerp(chase.z, green.pos.z, gw),
+    } : chase);
+    downs.push(Math.max(down, gw));
     const lead = FOLLOW_LOOK_AHEAD_M * (1 - down);
-    aim.push({
+    const look = {
       x: b.x + lerp(dir[0], flat[0], approach) * lead,
       y: b.y + lerp(dir[1], flat[1], approach) * lead,
       z: b.z + lerp(dir[2], -APPROACH_LOOK_DROP, approach) * lead + 0.3 * down,
-    });
+    };
+    // from the green vantage: at the ball, drawn a little toward the middle of its roll
+    const gl = gw * GREEN_CAM_LOOK_MID;
+    aim.push(gw > 0 ? {
+      x: lerp(lerp(look.x, b.x, gw), green.look.x, gl),
+      y: lerp(lerp(look.y, b.y, gw), green.look.y, gl),
+      z: lerp(lerp(look.z, b.z + 0.05, gw), green.look.z, gl),
+    } : look);
   }
   // its speed, steadied (the jolt of the ball meeting the ground taken out), matched in
   // part outright through the flight and let go as the ball comes down
@@ -320,6 +350,54 @@ function followCamera(points, plan) {
     pos.forEach((c, i) => { c.z += lift[i]; });
   }
   return { ...plan, end: pos[pos.length - 1], tail: FOLLOW_TAIL_S, path: { dt: FOLLOW_DT, pos, look }, zoom: 1 };
+}
+
+// Where to watch a ball land and roll round the green: null unless it lands or comes to
+// rest within GREEN_CAM_NEAR_M of the pin. The camera stands beside the stretch that
+// matters (the landing to the rest; a chip's whole flight; the cup when it is near), on
+// the side away from the cup so the flag stands behind the roll, not in front of it, a
+// little behind square (GREEN_CAM_ANGLES) and as far off as frames it all, ~2-3.5 m up.
+// Returns { pos, look } (sim frame).
+export function greenVantage(points, { flightTime = null, pin = null, groundAt = () => 0, isClear = () => true } = {}) {
+  if (!pin || !points || points.length < 2) return null;
+  const p0 = points[0], last = points[points.length - 1];
+  const land = flightMarkers(points, flightTime).landing || last;
+  const dPin = (p) => Math.hypot(p.x - pin.x, p.y - pin.y);
+  if (Math.min(dPin(land), dPin(last)) > GREEN_CAM_NEAR_M) return null;
+  // which way the ball goes over the ground: its roll, else its flight
+  let ux = last.x - land.x, uy = last.y - land.y;
+  if (Math.hypot(ux, uy) < 2) { ux = land.x - p0.x; uy = land.y - p0.y; }
+  const ul = Math.hypot(ux, uy);
+  if (ul < 1e-6) return null;
+  ux /= ul; uy /= ul;
+  const nx = uy, ny = -ux;   // right of the way it goes
+  const subject = [land, last];
+  if (Math.hypot(land.x - p0.x, land.y - p0.y) < 25) subject.push(p0);
+  if (dPin(last) < 12) subject.push(pin);
+  const along = subject.map((p) => (p.x - land.x) * ux + (p.y - land.y) * uy);
+  const across = subject.map((p) => (p.x - land.x) * nx + (p.y - land.y) * ny);
+  const a0 = Math.min(...along), a1 = Math.max(...along), c0 = Math.min(...across), c1 = Math.max(...across);
+  const cx = land.x + ux * (a0 + a1) / 2 + nx * (c0 + c1) / 2;
+  const cy = land.y + uy * (a0 + a1) / 2 + ny * (c0 + c1) / 2;
+  const cz = groundAt(cx, cy);
+  const dist = clamp(Math.max((a1 - a0) * 0.85, (c1 - c0) * 1.4) + 5, 7, 22);
+  const pinSide = (pin.x - land.x) * nx + (pin.y - land.y) * ny;
+  const side = pinSide > 0.5 ? -1 : 1;
+  const at = (deg, sd) => {
+    const a = deg * D2R;
+    const dx = -ux * Math.cos(a) + nx * sd * Math.sin(a), dy = -uy * Math.cos(a) + ny * sd * Math.sin(a);
+    const x = cx + dx * dist, y = cy + dy * dist;
+    return { x, y, z: Math.max(groundAt(x, y), cz) + 1.4 + dist * 0.1 };
+  };
+  let pos = null;
+  for (const deg of GREEN_CAM_ANGLES) {
+    for (const sd of [side, -side]) {
+      const c = at(deg, sd);
+      if (isClear(c.x, c.y)) { pos = c; break; }
+    }
+    if (pos) break;
+  }
+  return { pos: pos || at(GREEN_CAM_ANGLES[0], side), look: { x: cx, y: cy, z: cz + 0.1 } };
 }
 
 function followAt(plan, t) {

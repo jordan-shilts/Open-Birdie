@@ -28,7 +28,7 @@ import { buildHdTerrainLod, buildCoarseTerrainLod, updateTerrainLod } from './hd
 import { makeTerrainSampler, smoothGridNormals } from './terrain-grid.js';
 import { repairGridEdges } from './grid-repair.js';
 import { RENDER_CONFIG } from './config.js';
-import { isPlayFraming, ballReadScale, pinReadScale } from './framing.js';
+import { isPlayFraming, ballReadScale, pinReadScale, BALL_RADIUS_M } from './framing.js';
 import { ShotTracer, makeGlow, makeLandingRing, makeBallShadow, makeDropLine, landingRingAlpha } from './shot-fx.js';
 import { LineupFx } from './lineup-fx.js';
 import { ImpactFx, impactSchedule } from './impact-fx.js';
@@ -52,10 +52,11 @@ import { GoogleTiles } from './google-tiles.js';
 
 const V = (x, y, z) => new THREE.Vector3(x, z, -y); // sim -> three
 const _turnAxis = new THREE.Vector3(), _turnQ = new THREE.Quaternion();
-// The ball is drawn larger than life (BALL_R, and more at a distance: ballReadScale), so
-// it sits on the turf by its drawn radius, nestled a little into the grass, not by a
-// fixed few centimetres (which left a scaled-up ball half sunk).
-const BALL_R = 0.085, BALL_SEAT = 0.9;
+// The ball is drawn at its true size (42.7 mm), and larger only as far as a small floor
+// on its size on screen asks at range (framing.js ballReadScale). It sits on the turf by
+// its drawn radius, nestled a little into the grass, not by a fixed few centimetres
+// (which left a scaled-up ball half sunk).
+const BALL_R = BALL_RADIUS_M, BALL_SEAT = 0.9;
 
 // RENDER_CONFIG knobs the quality preset scales (course-content budgets). The base
 // values are captured once so Low -> High restores them exactly.
@@ -1995,6 +1996,7 @@ export class GolfScene {
       startCam: { x: c.x, y: -c.z, z: c.y }, startLook: { x: l.x, y: -l.z, z: l.y },
       flightTime: ft, isPutt, fovDeg: this._baseFov, mode: this.shotCam,
       groundAt: (x, y) => this.hAt(x, y), treeTopAt: this._treeTop, isClear,
+      pin: this.pinSim ? { x: this.pinSim.x, y: this.pinSim.y } : null,
     });
     this.camMode = 'static';
     // Tracer ribbon over the AIR phase (to first contact), plus apex/landing markers.
@@ -2153,8 +2155,8 @@ export class GolfScene {
     const gz = this.hAt(bx, by);
     const bz = this.anim ? (this._ballZ ?? gz) : gz;
     const hgt = Math.max(0, bz - gz);
-    const s = this.ball.scale.x;               // follow the address read-scale
-    const size = (0.26 + hgt * 0.05) * s;
+    const s = this.ball.scale.x;               // follow the ball's drawn size
+    const size = BALL_R * (3 + hgt * 0.6) * s;
     this.ballShadow.position.copy(V(bx, by, gz + 0.025));
     this.ballShadow.scale.set(size, 1, size);
     this.ballShadow.material.opacity = THREE.MathUtils.clamp(1 - hgt / 25, 0, 1) * 0.85;
@@ -2287,10 +2289,12 @@ export class GolfScene {
       this.camera.updateProjectionMatrix();
     }
 
-    // keep ball & pin readable at distance — but ONLY in a play framing, so
-    // survey/overview/beauty shots don't get a 26x ball reading as a debug billboard
+    // the ball at its true size, never smaller on screen than a few pixels at address and
+    // through a replay (true size in survey/overview/beauty framings); the pin readable at
+    // distance ONLY in a play framing, so those shots don't get a debug billboard
     const bd = this.camera.position.distanceTo(this.ball.position);
-    this.ball.scale.setScalar(ballReadScale(bd, this.camMode, this.anim));
+    const tanHalf = Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2);
+    this.ball.scale.setScalar(ballReadScale(bd, this.camMode, this.anim, tanHalf));
     this._seatBall();
     const pd = this.camera.position.distanceTo(this.pin.position);
     this.pin.scale.setScalar(pinReadScale(pd, this.camMode, this.anim));
