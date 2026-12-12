@@ -464,7 +464,7 @@ function setVal(id, num, unit) {
 function clubFromShot(speedMph, isPutt) {
   if (isPutt) return 'PT';
   const t = [[158, 'DR'], [147, '3W'], [138, '3H'], [130, '4i'], [123, '5i'],
-            [115, '6i'], [107, '7i'], [99, '8i'], [88, '9i'], [70, 'PW'], [50, 'SW']];
+            [115, '6i'], [107, '7i'], [99, '8i'], [88, '9i'], [70, 'PW'], [62, 'GW'], [50, 'SW']];
   for (const [min, c] of t) if (speedMph >= min) return c;
   return 'LW';
 }

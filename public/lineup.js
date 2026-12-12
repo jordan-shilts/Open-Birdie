@@ -23,8 +23,9 @@ export const CLUBS = [
   { label: '8i', key: 'I8', name: '8 iron' },
   { label: '9i', key: 'I9', name: '9 iron' },
   { label: 'PW', key: 'PW', name: 'Pitching wedge' },
-  { label: 'SW', key: 'SW', name: 'Sand wedge' },
-  { label: 'LW', key: 'LW', name: 'Lob wedge' },
+  { label: 'GW', key: 'GW', name: 'Gap wedge 52°' },
+  { label: 'SW', key: 'SW', name: 'Sand wedge 56°' },
+  { label: 'LW', key: 'LW', name: 'Lob wedge 60°' },
   { label: 'PT', key: 'PT', name: 'Putter' },
 ];
 const byKey = Object.fromEntries(CLUBS.map((c) => [c.key, c]));

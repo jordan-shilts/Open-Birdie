@@ -23,7 +23,7 @@ test('the boost: 40 yd, 30 on a cold day, in a straight line between', () => {
 });
 
 test('a full swing with any club carries the boost farther on level ground', () => {
-  for (const club of ['DR', 'W3', 'I4', 'I7', 'PW', 'SW', 'LW']) {
+  for (const club of ['DR', 'W3', 'I4', 'I7', 'PW', 'GW', 'SW', 'LW']) {
     const launch = typical(club);
     for (const yd of [40, 30]) {
       const f = speedFactorFor(launch, yd);
