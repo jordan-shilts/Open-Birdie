@@ -7,6 +7,7 @@
 import { aimWords, hazardsInPlay, yardageMarks } from './yardages.mjs';
 import { isNearGreen } from './map-frame.mjs';
 import { shotPlan } from './shot-plan.mjs';
+import { AIM_LIMIT_DEG, aimForTarget, headingDeg, pushDeg, wrapDeg } from './aim-target.mjs';
 
 const $ = (id) => document.getElementById(id);
 const YD = 0.9144, FT = 0.3048;
@@ -82,6 +83,8 @@ const yds = (v) => num(v, 'yd');
 export class Lineup {
   constructor({ scene, flightView, aimMap, conditions, onClubChange = null, toast = null }) {
     this.scene = scene;
+    // the 3D view's target picked up and put down: the shot goes there (aim-target.mjs)
+    scene.onTargetDrag = (pt, phase) => this._dragTarget(pt, phase);
     this.toast = toast;        // (main, sub, ms): a HUD message (the wrong-club warning)
     this.flightView = flightView;
     this.aimMap = aimMap;
@@ -330,6 +333,47 @@ export class Lineup {
     }
   }
 
+  // The 3D view's target dragged to pt ({x, y} sim m): the aim that sends the shot there,
+  // allowing for the swing's push (read once, as the drag starts), live while it moves
+  // and committed when it's let go.
+  _dragTarget(pt, phase) {
+    const s = this.state;
+    if (!s || !s.ball) return;
+    const baseDeg = s.aimDeg - (s.aimOffset || 0);
+    if (phase === 'start') this._targetPush = pushDeg({ ball: s.ball, rest: this.pred?.rest, aimDeg: this.pred?.aimDeg });
+    const off = pt ? aimForTarget({ ball: s.ball, baseDeg, target: pt, push: this._targetPush || 0 }) : null;
+    if (phase === 'end') { if (pt) this.aimAtSpot(pt, { push: this._targetPush || 0 }); else this.setAim(this.aim); return; }
+    if (off != null && off !== this.aim) this.setAim(off, { commit: false });
+  }
+
+  // Put the target on a spot ({x, y} sim m): the map's drag and double-click, the 3D
+  // view's drag when let go. The push (aim-target.mjs) shifts a little with the aim (the
+  // roll runs down another slope), so once the new prediction is in, the aim is nudged
+  // by what's left, up to twice, until the target sits on the spot's line.
+  aimAtSpot(pt, { push = null } = {}) {
+    const s = this.state;
+    if (!s || !s.ball || !pt) return;
+    const baseDeg = s.aimDeg - (s.aimOffset || 0);
+    const p = push ?? pushDeg({ ball: s.ball, rest: this.pred?.rest, aimDeg: this.pred?.aimDeg });
+    const off = aimForTarget({ ball: s.ball, baseDeg, target: pt, push: p });
+    if (off == null) { this.setAim(this.aim); return; }   // behind the ball: the aim stays, committed
+    this._spotGoal = { pt, tries: 0 };
+    this.setAim(off);
+  }
+
+  // after a prediction: the target on the spot the player put it on? (aimAtSpot)
+  _settleSpot(pred) {
+    const g = this._spotGoal, s = this.state;
+    if (!g || !pred?.rest || !s?.ball || pred.isPutt) { this._spotGoal = null; return; }
+    if (!(Math.abs(pred.aimOffset - this.aim) <= 0.01)) return;   // not this aim's prediction yet
+    const miss = wrapDeg(headingDeg(s.ball, g.pt) - headingDeg(s.ball, pred.rest));
+    if (Math.abs(miss) < 0.5 || g.tries >= 2) { this._spotGoal = null; return; }
+    g.tries += 1;
+    const next = Math.max(-AIM_LIMIT_DEG, Math.min(AIM_LIMIT_DEG, Math.round((this.aim + miss) * 2) / 2));
+    if (next === this.aim) { this._spotGoal = null; return; }
+    this.setAim(next);
+  }
+
   // The aim control: the slider, and the aim in yards left or right of the pin at the
   // club's carry (the pin's distance for a putt or without a prediction).
   showAim(offset = this.aim) {
@@ -413,6 +457,7 @@ export class Lineup {
     this._tagHazards(drawn);
     this.conditions?.setEffects(pred);
     this._followAuto(pred);
+    if (pred) this._settleSpot(pred);
   }
 
   // The shots to the green (shot-plan.mjs), on the overhead map and as the 3D view's

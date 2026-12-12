@@ -96,6 +96,7 @@ const conditions = new ConditionsUI({ onOpen: () => closeMenu() });
 const aimMap = new AimMap($('aim-canvas'), {
   onAim: (v) => lineup.setAim(v, { commit: false }),
   onAimEnd: (v) => lineup.setAim(v),
+  onSpot: (pt) => lineup.aimAtSpot(pt),
   onPlan: (pt) => lineup.setLayup(pt),
 });
 const lineup = new Lineup({
