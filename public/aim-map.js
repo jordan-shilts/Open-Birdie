@@ -3,8 +3,8 @@
 // the ~2-sigma landing and resting areas, the calm-air flight as a faint ghost (the
 // gap between the two is what the wind is doing), the pin, the wind, and the live shot,
 // plus yardage-book numbers: the front and back of the green and of every bunker and
-// water hazard near the line (yardages.mjs). Click or drag on it to aim; double-click
-// aims straight back at the pin.
+// water hazard near the line (yardages.mjs). Click or drag on it to put the target there
+// (the aim allows for the swing's push: aim-target.mjs); double-click puts it back on the pin.
 //
 // A full shot is drawn as a plan, the way a GPS card lays out a hole (shot-plan.mjs): two
 // kinds of marker, a target (a crosshair where the shot stops) and the pin, joined by its
@@ -20,6 +20,7 @@
 // Sim coordinates: metres, x east, y north. Compass headings clockwise from north.
 import { greenFor, hazardsInPlay, hazardText, holeSurfaces } from './yardages.mjs';
 import { frameMap } from './map-frame.mjs';
+import { aimForTarget, pushDeg } from './aim-target.mjs';
 
 const YD = 0.9144, FT = 0.3048;
 const DEG = Math.PI / 180;
@@ -45,12 +46,13 @@ const CORRIDOR_HALF_M = 44, GREEN_R_M = 40, TEE_R_M = 26, BALL_R_M = 22;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 export class AimMap {
-  constructor(canvas, { onAim = null, onAimEnd = null, onPlan = null } = {}) {
+  constructor(canvas, { onAim = null, onAimEnd = null, onPlan = null, onSpot = null } = {}) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.onAim = onAim;
     this.onAimEnd = onAimEnd;
     this.onPlan = onPlan;    // ({x, y}) while the lay-up target is dragged
+    this.onSpot = onSpot;    // ({x, y}) the target put down there (a drag let go, a double-click on the pin)
     this.plan = null;        // shot-plan.mjs shotPlan()
     // yardage details (menu, off by default): the distance rings, the hazards' and the
     // green's numbers on a full shot. Off, a full shot is just its plan: the target, the
@@ -483,8 +485,22 @@ export class AimMap {
       ctx.beginPath(); ctx.moveTo(ox, oy); ctx.lineTo(ox + Math.sin(b) * L, oy - Math.cos(b) * L); ctx.stroke();
       ctx.setLineDash([]);
     }
-    // a full shot's plan carries the target (_drawPlan): no aim ring of its own
-    if (this._planFor(view)) { ctx.restore(); return null; }
+    // a full shot's plan carries the target (_drawPlan): no aim ring of its own. When the
+    // swing doesn't go where it's aimed (the player's push or pull, the wind), the aim is
+    // a faint line of its own, so the map shows the line the 3D view looks down.
+    if (this._planFor(view)) {
+      const push = this._push();
+      if (Math.abs(push) >= 1 && !this._targetDrag) {
+        const b = this.aimOffset * DEG;
+        const R = Math.min(L, (this.pred.carryYd || this._pinYd()) * YD * s * 1.08);
+        ctx.setLineDash([4 * ui, 5 * ui]);
+        ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 1.2 * ui;
+        ctx.beginPath(); ctx.moveTo(ox, oy); ctx.lineTo(ox + Math.sin(b) * R, oy - Math.cos(b) * R); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.restore();
+      return null;
+    }
     const a = this.aimOffset * DEG;
     const dYd = this.pred && !this.pred.isPutt && this.pred.carryYd > 0 ? this.pred.carryYd : this._pinYd();
     const R = dYd * YD * s;
@@ -525,6 +541,13 @@ export class AimMap {
     ctx.fillText(txt, bx + 5 * ui, ty + 0.5);
     ctx.restore();
     return { x: bx, y: by, w: tw, h: th };
+  }
+
+  // how far right of the aim this swing stops (degrees): the player's push or pull and
+  // the wind (aim-target.mjs)
+  _push() {
+    if (!this.hole || !this.pred || this.pred.isPutt) return 0;
+    return pushDeg({ ball: this.hole.ball, rest: this.pred.rest, aimDeg: this.pred.aimDeg });
   }
 
   // the pin's distance from the ball (yd)
@@ -626,9 +649,10 @@ export class AimMap {
     ctx.shadowBlur = 0;
     this._layupPx = null;
     plan.targets.forEach((t, i) => {
-      const [X, Y] = px(t);
+      // the target being dragged sits under the finger (the prediction catches up)
+      const [X, Y] = i === 0 && this._targetDrag && this._dragPx ? this._dragPx : px(t);
       const R = i === 0 ? 10.5 * ui : 9 * ui;
-      this._crosshair(ctx, X, Y, ui, R, t.kind === 'layup' && this._planDrag);
+      this._crosshair(ctx, X, Y, ui, R, (t.kind === 'layup' && this._planDrag) || (i === 0 && this._targetDrag));
       if (t.kind === 'layup') this._layupPx = [X, Y];
       boxes.push({ x: X - R - 3 * ui, y: Y - R - 3 * ui, w: 2 * R + 6 * ui, h: 2 * R + 6 * ui });   // the hazards' labels keep off it
     });
@@ -819,10 +843,22 @@ export class AimMap {
       if (y < 4) return null;
       return clamp(Math.round(Math.atan2(x, y) / DEG * 2) / 2, -30, 30);
     };
+    // On a full shot the map places the target: the shot's predicted stop goes where the
+    // pointer is, the aim turning to allow for the swing's push (aim-target.mjs). Round
+    // the green, and without a prediction, it aims the line at the pointer.
+    const aimAt = (e) => {
+      if (!this._targetDrag) return toOffset(e);
+      const off = aimForTarget({ ball: this.hole.ball, baseDeg: this.hole.baseAimDeg, target: toSim(e), push: this._dragPush });
+      if (off != null) this._dragPx = local(e);
+      return off;
+    };
     this.canvas.addEventListener('pointerdown', (e) => {
-      if (this._planDrag) return;
-      const off = toOffset(e);
-      if (off == null) return;
+      if (this._planDrag || !this.hole) return;
+      const r = this.canvas.getBoundingClientRect();
+      this._targetDrag = !!this._planFor(this._view(r.width, r.height));
+      this._dragPush = this._targetDrag ? this._push() : 0;
+      const off = aimAt(e);
+      if (off == null) { this._targetDrag = false; return; }
       this._dragging = true;
       this.canvas.setPointerCapture(e.pointerId);
       this.aimOffset = off; this.draw();
@@ -830,7 +866,8 @@ export class AimMap {
     });
     this.canvas.addEventListener('pointermove', (e) => {
       if (!this._dragging) return;
-      const off = toOffset(e);
+      const off = aimAt(e);
+      if (this._targetDrag) this.draw();
       if (off == null || off === this.aimOffset) return;
       this.aimOffset = off; this.draw();
       this.onAim?.(off);
@@ -838,6 +875,14 @@ export class AimMap {
     const end = (e) => {
       if (!this._dragging) return;
       this._dragging = false;
+      const spot = this._targetDrag && this.onSpot ? toSim(e) : null;
+      this._targetDrag = false; this._dragPx = null;
+      this.draw();
+      if (spot) {
+        try { this.canvas.releasePointerCapture(e.pointerId); } catch { /* already released */ }
+        this.onSpot(spot);
+        return;
+      }
       try { this.canvas.releasePointerCapture(e.pointerId); } catch { /* already released */ }
       this.onAimEnd?.(this.aimOffset);
     };
@@ -851,9 +896,19 @@ export class AimMap {
       this._hover = off; this.draw();
     });
     this.canvas.addEventListener('pointerleave', () => { if (this._hover != null) { this._hover = null; this.draw(); } });
+    // back to the pin: the target on the pin (the swing's push allowed for, as a drag does)
     this.canvas.addEventListener('dblclick', () => {
-      this.aimOffset = 0; this._hover = null; this.draw();
-      this.onAimEnd?.(0);
+      const h = this.hole;
+      if (h && this.pred && !this.pred.isPutt && this.onSpot) {
+        this._hover = null;
+        this.onSpot({ x: h.pin[0], y: h.pin[1] });
+        return;
+      }
+      const off = h && this.pred && !this.pred.isPutt
+        ? aimForTarget({ ball: h.ball, baseDeg: h.baseAimDeg, target: { x: h.pin[0], y: h.pin[1] }, push: this._push() }) ?? 0
+        : 0;
+      this.aimOffset = off; this._hover = null; this.draw();
+      this.onAimEnd?.(off);
     });
   }
 }

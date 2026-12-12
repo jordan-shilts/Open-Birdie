@@ -104,6 +104,9 @@ const PATCH_FRAG = /* glsl */`
     gl_FragColor = vec4(uColor * a, a);
   }`;
 
+// a target this close to the pin carries the one number there (the pin's goes)
+const PIN_SAME_M = 6;
+
 export class LineupFx {
   // scene: THREE.Scene; layer: the DOM label layer over the canvas; hAt(x, y) ground
   // height; V(x, y, z): sim -> three
@@ -223,6 +226,7 @@ export class LineupFx {
   setPrediction(p, { near = false, pin = null, zone = false } = {}) {
     this._clear(this.pred, 'pred');
     this._dropLabels('pin');
+    this.targetShown = false;   // the target's crosshair is drawn (it can be dragged: scene.js)
     if (!p || p.isPutt || !p.path || p.path.length < 2) return;
     // The line is drawn on the ground under the ball's flight: seen from behind, an arc
     // in the air is a spike straight up the screen; on the ground it shows the curve
@@ -283,12 +287,15 @@ export class LineupFx {
         this.pred.add(lineMesh(this._drape(tick, 0.12), { color: 0xffffff, alpha: 0.95, px: 2.2, order: 13 }));
       }
       this._label(this.V(x, y, this.hAt(x, y) + 3.2), `${Math.round(p.totalYd)}<span>y</span>`, 'target', 'pred');
+      this.targetShown = true;
     }
-    // the pin: its distance from the ball, over the flag (placed each frame, update())
+    // the pin: its distance from the ball, over the flag (placed each frame, update()).
+    // Not when the target is at the pin: one number there, not 137 and 136 side by side.
     if (pin && p.path.length) {
       const b0 = p.path[0];
       const yd = Math.hypot(pin.x - b0.x, pin.y - b0.y) / YD;
-      this._label(new THREE.Vector3(), `${Math.round(yd)}<span>y</span>`, 'pin', 'pin');
+      const onPin = p.rest && Math.hypot(pin.x - p.rest.x, pin.y - p.rest.y) < PIN_SAME_M;
+      if (!onPin) this._label(new THREE.Vector3(), `${Math.round(yd)}<span>y</span>`, 'pin', 'pin');
     }
   }
 

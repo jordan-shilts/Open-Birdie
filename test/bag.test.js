@@ -74,22 +74,56 @@ test('model sources: typical with no shots, scaled from other clubs, the player\
   }
   assert.equal(bag.model('I7').n, 2);
 
-  // the third: the player's own — medians for speed, launch, spin; means for line and curve
+  // the third: the player's own — medians for speed, launch, spin, line and curve
   bag.record('I7', launch(105, { vla: 21, totalSpin: 6400, hla: -1, spinAxis: 0 }));
   const own = bag.model('I7');
   assert.equal(own.source, 'player');
-  assert.deepEqual(own.launch, { speedMph: 115.4, vla: 19, hla: 1, totalSpin: 7000, spinAxis: 4 });
+  assert.deepEqual(own.launch, { speedMph: 115.4, vla: 19, hla: 2, totalSpin: 7000, spinAxis: 6 });
   assert.deepEqual(own.sd, { speedMph: 3.0, vla: 1.5, hla: 1.8, spinAxis: 4 }, 'typical spread under 5 shots');
 
-  // five or more: the spread comes from the shots (sample SD, with a floor)
+  // five or more: the spread comes from the shots (1.4826 x the median absolute
+  // deviation, with a floor): 112 is the median, 3.44, 3.44, 7, 2, 0 off it, MAD 3.44
   bag.record('I7', launch(110, { hla: 0, spinAxis: 2 }));
   bag.record('I7', launch(112, { hla: 1, spinAxis: 3 }));
   const sd = bag.model('I7').sd;
-  const speeds = [115.44, 115.44, 105, 110, 112];
-  const m = speeds.reduce((a, b) => a + b) / 5;
-  assert.equal(sd.speedMph, Math.round(Math.sqrt(speeds.reduce((a, s) => a + (s - m) ** 2, 0) / 4) * 100) / 100);
+  assert.equal(sd.speedMph, Math.round(1.4826 * 3.44 * 100) / 100);
   for (let k = 0; k < 5; k++) bag.record('LW', launch(68, { vla: 32, totalSpin: 10500 }));
   assert.deepEqual(bag.model('LW').sd, { speedMph: 0.34, vla: 0.3, hla: 0.3, spinAxis: 0.5 }, 'identical shots: the floor');
+});
+
+test('a club is modelled on its full swings: chips, half swings and misreads stay out', () => {
+  // the sand wedge's last eight on Dec 11, as the launch monitor sent them: full swings
+  // round 80, two partial wedges (62, 51), a half swing (62), two phantom readings (75,
+  // 96) and a guessed 73 mph chip read 21 degrees right
+  const bag = new Bag();
+  const shots = [
+    [80.8, 27.7, 0, 10144], [62.3, 33.8, 0, 9740], [51.3, 38.5, 0, 8500], [79.7, 31.8, 2.9, 10727],
+    [61.7, 37.9, 10.6, 10184], [75.3, 31.3, 0, 10156], [95.8, 25.2, 0, 11456], [73, 23.2, 21.1, 8876],
+  ];
+  for (const [speedMph, vla, hla, totalSpin] of shots) bag.record('SW', { speedMph, vla, hla, totalSpin, spinAxis: 0 });
+  const m = bag.model('SW');
+  assert.equal(m.source, 'player');
+  assert.equal(m.n, 4, 'the four full swings: 80.8, 79.7, 75.3, 73 (96 is a misread, the rest partial)');
+  assert.equal(m.launch.speedMph, 77.5);
+  assert.equal(m.launch.hla, 1.45, 'one 21 degree reading no longer moves the line 4 degrees');
+  assert.ok(m.sd.speedMph < 5, `a full swing's spread, not chips' and misreads': ${m.sd.speedMph}`);
+  assert.ok(m.sd.hla < 3, `the line's spread: ${m.sd.hla}`);
+});
+
+test('full swings alone: every shot counts', () => {
+  const bag = new Bag();
+  for (const v of [70, 71, 72, 69, 70.5]) bag.record('PW', launch(v));
+  assert.equal(bag.model('PW').n, 5);
+  assert.equal(bag.model('PW').launch.speedMph, 70.5);
+});
+
+test('mostly partial swings: the full ones still make the model, or all of them when too few are full', () => {
+  const bag = new Bag();
+  for (const v of [50, 52, 51, 80, 81, 79]) bag.record('SW', launch(v));   // (under 43 is a mishit, never kept)
+  assert.equal(bag.model('SW').launch.speedMph, 80);   // the three full ones
+  const few = new Bag();
+  for (const v of [50, 52, 80]) few.record('SW', launch(v));
+  assert.equal(few.model('SW').n, 3, 'one full swing is too few to stand alone');
 });
 
 test('summary lists every full club in bag order', () => {

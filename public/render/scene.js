@@ -2176,7 +2176,9 @@ export class GolfScene {
   // (_addressZoom), where at 58 a green 350 m off was a pixel deep. Chips and putts keep
   // the wide lens.
   _idleTargets() {
-    const rad = (this.aimDeg + this.orbit.yaw) * Math.PI / 180;
+    // (held where it was while the target is dragged: a camera turning with the aim
+    // would move the ground under the pointer, and the aim would chase it)
+    const rad = ((this._camAimHold ?? this.aimDeg) + this.orbit.yaw) * Math.PI / 180;
     const dx = Math.sin(rad), dy = Math.cos(rad);
     const bx = this.ballSim.x, by = this.ballSim.y;
     const bz = this.hAt(bx, by);
@@ -2667,11 +2669,76 @@ export class GolfScene {
     return vegetationTexturePixelChecksums();
   }
 
+  // ---------- dragging the target ----------
+  // Lining up, the target (the crosshair where the shot is predicted to stop, and its
+  // yardage label above it) can be picked up and put down somewhere else; the lineup
+  // turns the aim to send the shot there (public/aim-target.mjs). onTargetDrag(pt,
+  // phase): pt {x, y} sim m under the pointer (pointAtHeight); phase 'start' | 'move' | 'end'.
+  _targetGrab(e) {
+    const p = this._lineupPred;
+    if (!this.onTargetDrag || this.camMode !== 'idle' || !p || p.isPutt || !p.rest || !this.lineupFx?.targetShown) return false;
+    const r = this.renderer.domElement.getBoundingClientRect();
+    const reach = e.pointerType === 'touch' ? 56 : 40;
+    const h = this.hAt(p.rest.x, p.rest.y);
+    for (const lift of [0, 3.2]) {   // the crosshair on the ground, the label over it
+      const v = V(p.rest.x, p.rest.y, h + lift).project(this.camera);
+      if (v.z > 1) continue;
+      const sx = r.left + (v.x * 0.5 + 0.5) * r.width, sy = r.top + (-v.y * 0.5 + 0.5) * r.height;
+      if (Math.hypot(e.clientX - sx, e.clientY - sy) <= reach) return true;
+    }
+    return false;
+  }
+
+  // The point under a screen position on the level at height h (sim m), or null for a
+  // ray that never comes down to it. A drag of the target only turns the aim (the club
+  // sets the distance), so it needs the direction to the pointer, not the ground: the
+  // level through the target is exact where the target is picked up and never jumps
+  // (the terrain's heights stand above the line of sight on a green below the tee).
+  pointAtHeight(clientX, clientY, h) {
+    const r = this.renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
+    const ray = (this._groundRay ||= new THREE.Raycaster());
+    ray.setFromCamera(ndc, this.camera);
+    const { origin, direction } = ray.ray;
+    if (Math.abs(direction.y) < 1e-6) return null;
+    const t = (h - origin.y) / direction.y;
+    if (!(t > 0)) return null;
+    return { x: origin.x + direction.x * t, y: -(origin.z + direction.z * t) };
+  }
+
   _inputs() {
     const el = this.renderer.domElement;
-    let dragging = false, lx = 0, ly = 0;
-    el.addEventListener('pointerdown', (e) => { dragging = true; lx = e.clientX; ly = e.clientY; });
-    window.addEventListener('pointerup', () => { dragging = false; });
+    let dragging = false, lx = 0, ly = 0, target = false, dragH = 0;
+    el.addEventListener('pointerdown', (e) => {
+      if (this._targetGrab(e)) {
+        const rest = this._lineupPred.rest;
+        dragH = this.hAt(rest.x, rest.y);
+        const pt = this.pointAtHeight(e.clientX, e.clientY, dragH);
+        if (pt) {
+          target = true;
+          this._camAimHold = this.aimDeg;
+          try { el.setPointerCapture(e.pointerId); } catch { /* not capturable */ }
+          el.style.cursor = 'grabbing';
+          this.onTargetDrag(pt, 'start');
+          return;
+        }
+      }
+      dragging = true; lx = e.clientX; ly = e.clientY;
+    });
+    const endTarget = (e) => {
+      if (!target) return;
+      target = false;
+      el.style.cursor = '';
+      const pt = this.pointAtHeight(e.clientX, e.clientY, dragH);   // with the camera still held
+      this._camAimHold = null;
+      this.onTargetDrag?.(pt, 'end');
+    };
+    window.addEventListener('pointerup', (e) => { dragging = false; endTarget(e); });
+    window.addEventListener('pointercancel', (e) => { dragging = false; endTarget(e); });
+    el.addEventListener('pointermove', (e) => {
+      if (target) { const pt = this.pointAtHeight(e.clientX, e.clientY, dragH); if (pt) this.onTargetDrag?.(pt, 'move'); return; }
+      if (!dragging && e.pointerType !== 'touch') el.style.cursor = this._targetGrab(e) ? 'grab' : '';
+    });
     window.addEventListener('pointermove', (e) => {
       if (!dragging) return;
       const dx = e.clientX - lx, dy = e.clientY - ly;
