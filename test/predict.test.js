@@ -217,7 +217,7 @@ test('dispersion: 16-point ~2-sigma ellipses around the landing and the resting 
 test('carries fall club by club, and the club for the pin', () => {
   const g = lineupGame();
   const c = predictCarries(g);
-  assert.deepEqual(c.clubs.map((x) => x.club), ['DR', 'W3', 'H3', 'I4', 'I5', 'I6', 'I7', 'I8', 'I9', 'PW', 'SW', 'LW']);
+  assert.deepEqual(c.clubs.map((x) => x.club), ['DR', 'W3', 'H3', 'I4', 'I5', 'I6', 'I7', 'I8', 'I9', 'PW', 'GW', 'SW', 'LW']);
   for (let i = 1; i < c.clubs.length; i++) {
     assert.ok(c.clubs[i].carryYd < c.clubs[i - 1].carryYd, `${c.clubs[i].club} ${c.clubs[i].carryYd} < ${c.clubs[i - 1].club} ${c.clubs[i - 1].carryYd}`);
   }

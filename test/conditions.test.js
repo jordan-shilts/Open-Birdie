@@ -181,8 +181,9 @@ test('club names from the UI and launch monitors become club keys; the pick is r
     I4: ['I4', '4i', 'IRON4', 'H4', '4 Hybrid'],
     I7: ['I7', '7i', '7I', 'IRON7', '7 Iron', '7-iron'],
     I9: ['I9', '9i', 'IRON9'],
-    PW: ['PW', 'Pitching Wedge', 'GW', 'AW', 'Gap Wedge', '48', '50°'],
-    SW: ['SW', 'SAND WEDGE', '52', '56°', 'W54'],
+    PW: ['PW', 'Pitching Wedge', '46', '48'],
+    GW: ['GW', 'AW', 'Gap Wedge', 'APPROACH WEDGE', '50°', '52', '52°'],
+    SW: ['SW', 'SAND WEDGE', '54', '56°', 'W54'],
     LW: ['LW', 'Lob Wedge', '58', '60 deg'],
     PT: ['PT', 'PUTTER', 'Putter'],
   };
