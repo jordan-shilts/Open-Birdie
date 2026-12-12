@@ -35,7 +35,7 @@ test('records full shots by club; putts, mishits, unknown clubs and bad data are
   assert.equal(bag.recordShot({ ball, clubName: null, selectedClub: null }).reason, 'unknown-club');
   assert.equal(bag.recordShot({ ball, clubName: 'DRIVER', isPutt: true }).reason, 'putt');
   assert.equal(bag.recordShot({ ball: { Speed: 'fast' }, clubName: 'DRIVER' }).reason, 'invalid');
-  assert.equal(bag.recordShot({ ball: { Speed: 95, VLA: 25, TotalSpin: 9000 }, clubName: 'GW' }).club, 'PW', 'gap wedge: the nearest wedge');
+  assert.equal(bag.recordShot({ ball: { Speed: 85, VLA: 27, TotalSpin: 9500 }, clubName: 'GW' }).club, 'GW', 'gap wedge: a club of its own (52°)');
   const [first] = bag.shots('DR');
   assert.deepEqual({ ...first, at: 0 }, { club: 'DR', speedMph: 150, vla: 12, hla: 1, totalSpin: 2600, spinAxis: 4, at: 0, clubName: 'DRIVER' });
 });
@@ -131,7 +131,7 @@ test('summary lists every full club in bag order', () => {
   bag.record('DR', launch(150, { vla: 12, totalSpin: 2600 }), { at: 1234 });
   const s = bag.summary();
   assert.deepEqual(s.clubs.map((c) => c.club), FULL_CLUBS);
-  assert.deepEqual(FULL_CLUBS, ['DR', 'W3', 'H3', 'I4', 'I5', 'I6', 'I7', 'I8', 'I9', 'PW', 'SW', 'LW']);
+  assert.deepEqual(FULL_CLUBS, ['DR', 'W3', 'H3', 'I4', 'I5', 'I6', 'I7', 'I8', 'I9', 'PW', 'GW', 'SW', 'LW']);
   assert.equal(s.total, 1);
   assert.deepEqual(s.clubs[0], { ...s.clubs[0], club: 'DR', n: 1, source: 'scaled', lastAt: 1234 });
   assert.equal(s.clubs[1].lastAt, null);
