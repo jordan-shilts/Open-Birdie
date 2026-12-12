@@ -255,17 +255,18 @@ test('with no tree in reach, results are bit-for-bit the pre-tree physics', () =
       () => 'green', { terrain: tilted, pin: PIN, ...o }),
   };
   // lib/physics.js before trees existed (3987710), on these exact shots. If you change
-  // the ball physics on purpose, re-capture them.
+  // the ball physics on purpose, re-capture them. (Re-captured for the replay's point at
+  // every bounce and the 10.5 green's Stimpmeter deceleration.)
   const PRE_TREE = {
     driver: { carryYd: 278.8034728268049, totalYd: 300.7181164971988, offlineYd: 0, apexFt: 101.1233303172129,
-      flightTime: 6.887999999999463, end: { x: 0, y: 274.9766457250386 }, endZ: 0, points: 498,
+      flightTime: 6.887999999999463, end: { x: 0, y: 274.9766457250386 }, endZ: 0, points: 500,
       events: ['bounce:fairway', 'bounce:fairway', 'bounce:fairway', 'bounce:fairway'], holed: false },
     approach: { carryYd: 152.8617437319289, totalYd: 159.66087628630024, offlineYd: -25.67724036637689,
       apexFt: 101.32512484100496, flightTime: 6.393999999999518, end: { x: -19.69929404238118, y: 144.65876465678048 },
-      endZ: 1.8513228339279901, points: 449,
+      endZ: 1.8513228339279901, points: 451,
       events: ['bounce:fairway', 'bounce:fairway', 'bounce:fairway', 'bounce:fairway'], holed: false },
     putt: { carryYd: 7.733013792503801, totalYd: 7.733013792503801, offlineYd: -0.004062810754023478, apexFt: 0,
-      flightTime: 3.1599999999998736, end: { x: 0, y: 150 }, endZ: 0.19537508403643467, points: 159,
+      flightTime: 2.8719999999999053, end: { x: 0, y: 150 }, endZ: 0.195543700610466, points: 145,
       events: ['holed'], holed: true },
   };
   const summary = (r) => JSON.parse(JSON.stringify({

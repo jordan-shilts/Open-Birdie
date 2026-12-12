@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   flightCameraPlan, flightCameraAt, CAM_CLEARANCE_M, DROP_ZOOM, MAX_CLIMB_ZOOM, FOLLOW_BACK_M, SETTLE_BACK_M,
+  GREEN_CAM_NEAR_M, GREEN_CAM_LEAD_S, greenVantage,
 } from '../public/render/flight-camera.js';
 import { pointAt } from '../public/render/flight-profile.js';
 
@@ -381,4 +382,80 @@ test('follow: on the way up nothing changes, the camera still rides the flight p
   const c = flightCameraAt(plan, 1.5, pts), b = pointAt(pts, 1.5);
   assert.ok(c.pos.z < b.z, 'behind and below a climbing ball');
   assert.ok(c.look.z > c.pos.z, 'looking up');
+});
+
+// ---- round the green: a vantage beside the landing and the roll ----
+// a 30 yd pitch: 27 m carry, 6 m apex, down at 2 s, rolls 4 m on to a cup 2 m past it
+function pitchRolls() {
+  const pts = [];
+  for (let i = 0; i <= 175; i++) {
+    const t = i * 0.02, air = Math.min(t, 2) / 2, r = Math.min(Math.max(0, t - 2), 1.5);
+    pts.push({ t, x: 0, y: 27 * air + (16 * r - 5.33 * r * r) / 3, z: t < 2 ? 24 * air * (1 - air) : 0 });
+  }
+  return pts;
+}
+// the chip that checks: 9 m carry, 2 m apex, down at 1.2 s, stops in 0.3 s
+function chipChecks() {
+  const pts = [];
+  for (let i = 0; i <= 80; i++) {
+    const t = i * 0.02, air = Math.min(t, 1.2) / 1.2, r = Math.min(Math.max(0, t - 1.2), 0.3);
+    pts.push({ t, x: 0, y: 9 * air + r - 1.67 * r * r, z: t < 1.2 ? 8 * air * (1 - air) : 0 });
+  }
+  return pts;
+}
+
+test('green: only a ball that lands or stops near the pin gets the green vantage', () => {
+  assert.equal(greenVantage(wedgeChecks(), { flightTime: 5 }), null, 'no pin, no green camera');
+  assert.equal(greenVantage(wedgeChecks(), { flightTime: 5, pin: { x: 0, y: 110 + GREEN_CAM_NEAR_M + 5 } }), null);
+  assert.ok(greenVantage(wedgeChecks(), { flightTime: 5, pin: { x: 0, y: 112 } }));
+  // putts never move the camera, pin or no pin
+  const putt = flightCameraPlan(pitchRolls(), { startCam, groundAt: flat, flightTime: 2, isPutt: true, pin: { x: 0, y: 30 }, mode: 'follow' });
+  assert.deepEqual(flightCameraAt(putt, 3, pitchRolls()).pos, startCam);
+});
+
+test('green: the camera ends beside the landing and roll, close and low, the ball and the cup in frame', () => {
+  const cases = [
+    [wedgeChecks(), 5, { x: 1, y: 112 }],
+    [pitchRolls(), 2, { x: -1.5, y: 33 }],
+    [chipChecks(), 1.2, { x: 1.5, y: 10 }],
+  ];
+  for (const [pts, ft, pin] of cases) {
+    // (the broadcast camera already watches a long shot land from beside it; its chips get this)
+    for (const mode of ft > 2 ? ['follow'] : ['follow', 'tv']) {
+      const plan = flightCameraPlan(pts, { startCam, startLook: { x: 0, y: 58, z: 2 }, groundAt: flat, flightTime: ft, mode, pin });
+      const last = pts[pts.length - 1], T = lastT(plan, pts);
+      const end = flightCameraAt(plan, T, pts);
+      const off = Math.abs(end.pos.x - last.x);       // the roll runs north: beside it is east or west
+      const dist = Math.hypot(end.pos.x - last.x, end.pos.y - last.y);
+      assert.ok(off > 4, `${mode} ft=${ft}: ${off.toFixed(1)} m beside the roll`);
+      assert.ok(dist > 5 && dist < 23, `${mode} ft=${ft}: ${dist.toFixed(1)} m from the ball`);
+      assert.ok(end.pos.z > 1.5 && end.pos.z < 4, `${mode} ft=${ft}: ${end.pos.z.toFixed(1)} m up`);
+      assert.ok(Math.sign(end.pos.x) !== Math.sign(pin.x), `${mode} ft=${ft}: on the side away from the cup`);
+      const cup = ndc(end, { ...pin, z: 0 });
+      assert.ok(cup.depth > 0 && Math.abs(cup.x) < 0.9 && Math.abs(cup.y) < 0.9, `${mode} ft=${ft}: cup at ndc (${cup.x.toFixed(2)}, ${cup.y.toFixed(2)})`);
+      // the ball in the frame from before it lands to the end of the roll
+      for (let t = Math.max(0.3, ft - GREEN_CAM_LEAD_S); t <= T; t += 1 / 30) {
+        const p = ndc(flightCameraAt(plan, t, pts), pointAt(pts, t));
+        assert.ok(p.depth > 0 && Math.abs(p.x) < 0.75 && Math.abs(p.y) < 0.8, `${mode} ft=${ft} t=${t.toFixed(2)}: ball at ndc (${p.x.toFixed(2)}, ${p.y.toFixed(2)})`);
+      }
+    }
+  }
+});
+
+test('green: getting there is one smooth move, no cut, no faster than the chase itself', () => {
+  for (const [pts, ft, pin] of [[wedgeChecks(), 5, { x: 1, y: 112 }], [chipChecks(), 1.2, { x: 0.5, y: 10 }]]) {
+    const plan = flightCameraPlan(pts, { startCam, startLook: { x: 0, y: 58, z: 2 }, groundAt: flat, flightTime: ft, mode: 'follow', pin });
+    const h = 1 / 60;
+    const dir = (c) => { const v = [c.look.x - c.pos.x, c.look.y - c.pos.y, c.look.z - c.pos.z]; const l = Math.hypot(...v); return v.map((x) => x / l); };
+    let prev = flightCameraAt(plan, 0, pts);
+    assert.ok(Math.hypot(prev.pos.x - startCam.x, prev.pos.y - startCam.y, prev.pos.z - startCam.z) < 1e-9);
+    for (let t = h; t <= lastT(plan, pts); t += h) {
+      const c = flightCameraAt(plan, t, pts);
+      assert.ok(Math.hypot(c.pos.x - prev.pos.x, c.pos.y - prev.pos.y, c.pos.z - prev.pos.z) < 1.6 * (ft > 2 ? 1 : 0.25), `ft=${ft}: a jump at t=${t.toFixed(2)}`);
+      const d0 = dir(prev), d1 = dir(c);
+      const turn = Math.acos(Math.min(1, d0[0] * d1[0] + d0[1] * d1[1] + d0[2] * d1[2])) * 180 / Math.PI;
+      assert.ok(turn < 2.5, `ft=${ft}: the view swung ${turn.toFixed(2)} deg at t=${t.toFixed(2)}`);
+      prev = c;
+    }
+  }
 });
